@@ -84,6 +84,7 @@ export async function fetchAllTournaments(): Promise<TournamentRow[] | null> {
     .order('updated_at', { ascending: false });
 
   if (error) {
+    console.warn('[SmashZ Supabase] fetchAllTournaments failed:', error.code, error.message);
     return null;
   }
   return (data ?? []) as TournamentRow[];
@@ -104,7 +105,11 @@ export async function upsertTournamentRow(
     },
     { onConflict: 'id' },
   );
-  return !error;
+  if (error) {
+    console.warn('[SmashZ Supabase] upsertTournamentRow failed:', error.code, error.message);
+    return false;
+  }
+  return true;
 }
 
 export async function updateTournamentPinInCloud(
@@ -119,5 +124,9 @@ export async function updateTournamentPinInCloud(
       updated_at: new Date().toISOString(),
     })
     .eq('id', tournamentId);
-  return !error;
+  if (error) {
+    console.warn('[SmashZ Supabase] updateTournamentPinInCloud failed:', error.code, error.message);
+    return false;
+  }
+  return true;
 }

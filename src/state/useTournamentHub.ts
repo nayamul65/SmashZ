@@ -68,8 +68,25 @@ function slugify(input: string): string {
   );
 }
 
+function isDefaultPlaceholderState(data: TournamentState): boolean {
+  if (!data || !Array.isArray(data.teams) || !Array.isArray(data.matches)) return true;
+  if (data.teams.length === 0 && data.matches.length === 0) return true;
+  if (data.playoffBracket) return false;
+  const hasAnyProgress = data.matches.some(
+    (m) => m.status !== 'scheduled' || m.scoreA > 0 || m.scoreB > 0 || m.firstPointScored,
+  );
+  if (hasAnyProgress) return false;
+  const hasDefaultPlaceholderNames =
+    data.teams.length === 5 &&
+    data.teams[0]?.name === 'Shakil & Player 1B' &&
+    data.teams[4]?.name === 'Brinto & Player 5B';
+  return hasDefaultPlaceholderNames;
+}
+
 function createIdiotsHubRecord(data: TournamentState): TournamentRecord {
   const now = new Date().toISOString();
+  // Use epoch timestamp for untouched default placeholders so real cloud data always wins
+  const updatedAt = isDefaultPlaceholderState(data) ? '1970-01-01T00:00:00.000Z' : now;
   return {
     id: 'idiots-hub',
     name: 'Idiots Hub Badminton Tournament',
@@ -77,7 +94,7 @@ function createIdiotsHubRecord(data: TournamentState): TournamentRecord {
     status: 'active',
     sponsor: DEFAULT_IDIOTS_HUB_SPONSOR,
     createdAt: now,
-    updatedAt: now,
+    updatedAt,
     data,
   };
 }
@@ -176,7 +193,7 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
     setPendingCount(pendingRecordsRef.current.size);
   }, []);
 
-  const applyRemoteRow = useCallback((row: TournamentRow) => {
+  const applyRemoteRow = useCallback((row: TournamentRow, forceCloud = false) => {
     if (/^\d{4}$/.test(row.admin_pin?.trim() ?? '')) {
       const remotePin = row.admin_pin.trim();
       try {
@@ -191,10 +208,11 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
 
     setHub((prev) => {
       const existing = prev.tournaments.find((t) => t.id === row.id);
+      const localIsPlaceholder = existing ? isDefaultPlaceholderState(existing.data) : true;
       const incomingTime = Date.parse(row.updated_at || '') || 0;
       const existingTime = existing ? Date.parse(existing.updatedAt || '') || 0 : -1;
 
-      if (existing && incomingTime < existingTime) {
+      if (!forceCloud && existing && !localIsPlaceholder && incomingTime < existingTime) {
         return prev;
       }
 
@@ -202,6 +220,12 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
         row,
         existing?.data ?? createEmptyState(),
       );
+
+      // Never replace real local data with an empty/placeholder cloud row
+      if (existing && !localIsPlaceholder && isDefaultPlaceholderState(incoming.data)) {
+        return prev;
+      }
+
       const tournaments = existing
         ? prev.tournaments.map((t) => (t.id === row.id ? incoming : t))
         : [incoming, ...prev.tournaments];
@@ -211,6 +235,7 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
         tournaments,
         activeTournamentId: prev.activeTournamentId ?? incoming.id,
       };
+      hubRef.current = next;
       saveHub(next);
       return next;
     });
@@ -241,15 +266,18 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
       if (cancelled || rows === null) return;
 
       if (rows.length === 0) {
-        // Seed initial local Hub tournaments into empty Supabase table
+        // Only seed non-placeholder local tournaments into an empty Supabase table
+        // so a newly opened spectator device never pushes placeholder teams to cloud.
         for (const rec of hubRef.current.tournaments) {
-          await upsertTournamentRow(rec, getActiveAdminPin());
+          if (!isDefaultPlaceholderState(rec.data)) {
+            await upsertTournamentRow(rec, getActiveAdminPin());
+          }
         }
         return;
       }
 
       for (const row of rows) {
-        applyRemoteRow(row);
+        applyRemoteRow(row, true);
       }
     };
 
@@ -384,25 +412,29 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
   const commitActiveData = useCallback(
     (updater: (prev: TournamentState) => TournamentState) => {
       markWrite();
+      const prevHub = hubRef.current;
+      const targetId = prevHub.activeTournamentId ?? prevHub.tournaments[0]?.id;
+      if (!targetId) return;
+
+      const now = new Date().toISOString();
       let updatedRecord: TournamentRecord | null = null;
-      commitHub((prevHub) => {
-        const targetId = prevHub.activeTournamentId ?? prevHub.tournaments[0]?.id;
-        if (!targetId) return prevHub;
-        const now = new Date().toISOString();
-        const tournaments = prevHub.tournaments.map((t) => {
-          if (t.id === targetId) {
-            updatedRecord = { ...t, data: updater(t.data), updatedAt: now };
-            return updatedRecord;
-          }
-          return t;
-        });
-        return { ...prevHub, tournaments };
+      const tournaments = prevHub.tournaments.map((t) => {
+        if (t.id === targetId) {
+          updatedRecord = { ...t, data: updater(t.data), updatedAt: now };
+          return updatedRecord;
+        }
+        return t;
       });
+      const nextHub: TournamentHubState = { ...prevHub, tournaments };
+      hubRef.current = nextHub;
+      saveHub(nextHub);
+      setHub(nextHub);
+
       if (updatedRecord) {
         void pushRecordToCloud(updatedRecord);
       }
     },
-    [commitHub, markWrite, pushRecordToCloud],
+    [markWrite, pushRecordToCloud],
   );
 
   // Hub management
@@ -423,50 +455,48 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
       const cleanName = name.trim() || 'New Tournament';
       const baseSlug = slugify(cleanName);
       const now = new Date().toISOString();
-      let record!: TournamentRecord;
-
-      commitHub((prev) => {
-        const existingSlugs = new Set(prev.tournaments.map((t) => t.slug));
-        let uniqueSlug = baseSlug;
-        let counter = 2;
-        while (existingSlugs.has(uniqueSlug)) {
-          uniqueSlug = `${baseSlug}-${counter}`;
-          counter += 1;
-        }
-        record = {
-          id: uniqueSlug,
-          name: cleanName,
-          slug: uniqueSlug,
-          status: 'active',
-          sponsor: sponsor?.name?.trim()
-            ? {
-                label: sponsor.label.trim() || 'Sponsored by',
-                name: sponsor.name.trim(),
-                logoUrl: sponsor.logoUrl.trim(),
-              }
-            : undefined,
-          createdAt: now,
-          updatedAt: now,
-          data: createEmptyState(),
-        };
-        return {
-          tournaments: [record, ...prev.tournaments],
-          activeTournamentId: record.id,
-        };
-      });
-
-      if (record) {
-        void pushRecordToCloud(record);
+      const prev = hubRef.current;
+      const existingSlugs = new Set(prev.tournaments.map((t) => t.slug));
+      let uniqueSlug = baseSlug;
+      let counter = 2;
+      while (existingSlugs.has(uniqueSlug)) {
+        uniqueSlug = `${baseSlug}-${counter}`;
+        counter += 1;
       }
+      const record: TournamentRecord = {
+        id: uniqueSlug,
+        name: cleanName,
+        slug: uniqueSlug,
+        status: 'active',
+        sponsor: sponsor?.name?.trim()
+          ? {
+              label: sponsor.label.trim() || 'Sponsored by',
+              name: sponsor.name.trim(),
+              logoUrl: sponsor.logoUrl.trim(),
+            }
+          : undefined,
+        createdAt: now,
+        updatedAt: now,
+        data: createEmptyState(),
+      };
+      const nextHub: TournamentHubState = {
+        tournaments: [record, ...prev.tournaments],
+        activeTournamentId: record.id,
+      };
+      hubRef.current = nextHub;
+      saveHub(nextHub);
+      setHub(nextHub);
+      void pushRecordToCloud(record);
       return record;
     },
-    [commitHub, pushRecordToCloud],
+    [pushRecordToCloud],
   );
 
   const toggleArchiveTournament = useCallback(
     (id: string) => {
+      const prev = hubRef.current;
       let updatedRecord: TournamentRecord | null = null;
-      commitHub((prev) => ({
+      const nextHub: TournamentHubState = {
         ...prev,
         tournaments: prev.tournaments.map((t) => {
           if (t.id === id) {
@@ -479,12 +509,15 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
           }
           return t;
         }),
-      }));
+      };
+      hubRef.current = nextHub;
+      saveHub(nextHub);
+      setHub(nextHub);
       if (updatedRecord) {
         void pushRecordToCloud(updatedRecord);
       }
     },
-    [commitHub, pushRecordToCloud],
+    [pushRecordToCloud],
   );
 
   const syncAdminPin = useCallback(
