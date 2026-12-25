@@ -1,0 +1,699 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  cancelPlayoffMatch,
+  computePlayoffSeeds,
+  createPlayoffBracket,
+  recordPlayoffWalkover,
+  scorePlayoffPoint,
+  startPlayoffMatch,
+  updatePlayoffSets,
+} from '../domain/playoff';
+import {
+  declareEarlyWinner,
+  scorePoint,
+  setDirectFinalScore,
+  sideOut,
+  startMatch,
+  undoLastAction,
+} from '../domain/scoring';
+import {
+  computeStandings,
+  createLotteryPairing,
+  createRound1Snapshot,
+  generateRound1Matches,
+  generateRound2Matches,
+  generateTiebreakerMatch,
+  isAllFiveTiedOnPoints,
+  normalizeTeams,
+} from '../domain/scheduling';
+import type {
+  EarlyReason,
+  LotteryPairing,
+  Match,
+  PlayoffMatchKey,
+  PlayoffSetScore,
+  SponsorInfo,
+  TournamentHubState,
+  TournamentRecord,
+  TournamentState,
+} from '../domain/types';
+import { createDefaultSeedState, createEmptyState } from './useTournament';
+
+const HUB_STORAGE_KEY = 'smashz-hub-v1';
+const LEGACY_STORAGE_KEY = 'smashz-tournament-v2';
+
+export const DEFAULT_IDIOTS_HUB_SPONSOR: SponsorInfo = {
+  label: 'Sponsored by',
+  name: 'Learnplus',
+  logoUrl: '/learnplus-logo.jpeg',
+};
+
+function slugify(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `tournament-${Date.now()}`
+  );
+}
+
+function createIdiotsHubRecord(data: TournamentState): TournamentRecord {
+  const now = new Date().toISOString();
+  return {
+    id: 'idiots-hub',
+    name: 'Idiots Hub Badminton Tournament',
+    slug: 'idiots-hub',
+    status: 'active',
+    sponsor: DEFAULT_IDIOTS_HUB_SPONSOR,
+    createdAt: now,
+    updatedAt: now,
+    data,
+  };
+}
+
+function saveHub(hub: TournamentHubState): void {
+  try {
+    localStorage.setItem(HUB_STORAGE_KEY, JSON.stringify(hub));
+  } catch {
+    // Ignore quota errors in private mode
+  }
+}
+
+function loadHub(): TournamentHubState {
+  try {
+    const rawHub = localStorage.getItem(HUB_STORAGE_KEY);
+    if (rawHub) {
+      const parsed = JSON.parse(rawHub) as TournamentHubState;
+      if (parsed && Array.isArray(parsed.tournaments) && parsed.tournaments.length > 0) {
+        return parsed;
+      }
+    }
+
+    // Safe non-destructive migration from smashz-tournament-v2
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    let initialData: TournamentState;
+    if (legacyRaw) {
+      try {
+        initialData = JSON.parse(legacyRaw) as TournamentState;
+      } catch {
+        initialData = createDefaultSeedState();
+      }
+    } else {
+      initialData = createDefaultSeedState();
+    }
+
+    const migrated: TournamentHubState = {
+      tournaments: [createIdiotsHubRecord(initialData)],
+      activeTournamentId: 'idiots-hub',
+    };
+    saveHub(migrated);
+    return migrated;
+  } catch {
+    return {
+      tournaments: [createIdiotsHubRecord(createDefaultSeedState())],
+      activeTournamentId: 'idiots-hub',
+    };
+  }
+}
+
+export function useTournamentHub() {
+  const [hub, setHub] = useState<TournamentHubState>(loadHub);
+  const [online, setOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [pendingCount, setPendingCount] = useState<number>(0);
+
+  const commitHub = useCallback(
+    (updater: TournamentHubState | ((prev: TournamentHubState) => TournamentHubState)) => {
+      setHub((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        saveHub(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    saveHub(hub);
+  }, [hub]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setOnline(true);
+      setPendingCount(0);
+    };
+    const handleOffline = () => setOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const markWrite = useCallback(() => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setPendingCount((c) => c + 1);
+    }
+  }, []);
+
+  const activeTournament = useMemo(() => {
+    return (
+      hub.tournaments.find((t) => t.id === hub.activeTournamentId) ??
+      hub.tournaments[0] ??
+      null
+    );
+  }, [hub.activeTournamentId, hub.tournaments]);
+
+  const state: TournamentState = activeTournament?.data ?? createEmptyState();
+
+  const checkStageProgression = useCallback((next: TournamentState): TournamentState => {
+    const { config, teams, matches } = next;
+
+    if (config.currentStage === 'round1') {
+      const r1Matches = matches.filter((m) => m.stage === 'round1');
+      if (r1Matches.length === 10 && r1Matches.every((m) => m.status === 'completed')) {
+        const rows = computeStandings(teams, matches, 'round1', config.pointsPerWin);
+        const snapshot = next.round1Snapshot ?? createRound1Snapshot(rows);
+
+        if (isAllFiveTiedOnPoints(rows)) {
+          return {
+            ...next,
+            round1Snapshot: snapshot,
+            config: { ...config, currentStage: 'lottery_playin', round1SnapshotSaved: true },
+          };
+        }
+
+        const qualifiedIds = computePlayoffSeeds(teams, matches, config.pointsPerWin);
+        const eliminatedSet = new Set(
+          teams.filter((t) => !qualifiedIds.includes(t.id)).map((t) => t.id),
+        );
+        const updatedTeams = teams.map((t) => ({
+          ...t,
+          eliminatedInRound1: eliminatedSet.has(t.id),
+        }));
+
+        const playoffBracket =
+          next.playoffBracket ??
+          (qualifiedIds.length === 4
+            ? createPlayoffBracket(
+                qualifiedIds as [string, string, string, string],
+                'auto',
+              )
+            : null);
+
+        return {
+          ...next,
+          teams: updatedTeams,
+          round1Snapshot: snapshot,
+          playoffBracket,
+          config: { ...config, currentStage: 'round2', round1SnapshotSaved: true },
+        };
+      }
+    }
+
+    if (config.currentStage === 'lottery_playin') {
+      const playIn = matches.find((m) => m.stage === 'lottery_playin');
+      if (playIn && playIn.status === 'completed' && playIn.winnerId && next.lotteryPairing) {
+        const loserId =
+          playIn.winnerId === playIn.teamAId ? playIn.teamBId : playIn.teamAId;
+        const qualifiedIds = [playIn.winnerId, ...next.lotteryPairing.byeTeamIds];
+        const updatedTeams = teams.map((t) => ({
+          ...t,
+          eliminatedInRound1: t.id === loserId,
+        }));
+        const playoffBracket =
+          qualifiedIds.length === 4
+            ? createPlayoffBracket(
+                qualifiedIds as [string, string, string, string],
+                'auto',
+              )
+            : null;
+        const r2Matches = generateRound2Matches(qualifiedIds, matches.length + 1);
+
+        return {
+          ...next,
+          teams: updatedTeams,
+          matches: [...matches, ...r2Matches],
+          playoffBracket,
+          config: { ...config, currentStage: 'round2' },
+        };
+      }
+    }
+
+    return next;
+  }, []);
+
+  const commitActiveData = useCallback(
+    (updater: (prev: TournamentState) => TournamentState) => {
+      markWrite();
+      commitHub((prevHub) => {
+        const targetId = prevHub.activeTournamentId ?? prevHub.tournaments[0]?.id;
+        if (!targetId) return prevHub;
+        const now = new Date().toISOString();
+        const tournaments = prevHub.tournaments.map((t) =>
+          t.id === targetId
+            ? { ...t, data: updater(t.data), updatedAt: now }
+            : t,
+        );
+        return { ...prevHub, tournaments };
+      });
+    },
+    [commitHub, markWrite],
+  );
+
+  // Hub management
+  const selectTournament = useCallback(
+    (idOrSlug: string): boolean => {
+      const match = hub.tournaments.find(
+        (t) => t.id === idOrSlug || t.slug === idOrSlug,
+      );
+      if (!match) return false;
+      commitHub((prev) => ({ ...prev, activeTournamentId: match.id }));
+      return true;
+    },
+    [commitHub, hub.tournaments],
+  );
+
+  const createTournament = useCallback(
+    (name: string, sponsor?: SponsorInfo): TournamentRecord => {
+      const cleanName = name.trim() || 'New Tournament';
+      const baseSlug = slugify(cleanName);
+      const now = new Date().toISOString();
+      let record!: TournamentRecord;
+
+      commitHub((prev) => {
+        const existingSlugs = new Set(prev.tournaments.map((t) => t.slug));
+        let uniqueSlug = baseSlug;
+        let counter = 2;
+        while (existingSlugs.has(uniqueSlug)) {
+          uniqueSlug = `${baseSlug}-${counter}`;
+          counter += 1;
+        }
+        record = {
+          id: uniqueSlug,
+          name: cleanName,
+          slug: uniqueSlug,
+          status: 'active',
+          sponsor: sponsor?.name?.trim()
+            ? {
+                label: sponsor.label.trim() || 'Sponsored by',
+                name: sponsor.name.trim(),
+                logoUrl: sponsor.logoUrl.trim(),
+              }
+            : undefined,
+          createdAt: now,
+          updatedAt: now,
+          data: createEmptyState(),
+        };
+        return {
+          tournaments: [record, ...prev.tournaments],
+          activeTournamentId: record.id,
+        };
+      });
+
+      return record;
+    },
+    [commitHub],
+  );
+
+  const toggleArchiveTournament = useCallback(
+    (id: string) => {
+      commitHub((prev) => ({
+        ...prev,
+        tournaments: prev.tournaments.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                status: t.status === 'active' ? 'archived' : 'active',
+                updatedAt: new Date().toISOString(),
+              }
+            : t,
+        ),
+      }));
+    },
+    [commitHub],
+  );
+
+  // Active tournament actions
+  const updateMatch = useCallback(
+    (matchId: string, updater: (m: Match) => Match) => {
+      commitActiveData((prev) => {
+        const matches = prev.matches.map((m) => (m.id === matchId ? updater(m) : m));
+        return checkStageProgression({ ...prev, matches });
+      });
+    },
+    [checkStageProgression, commitActiveData],
+  );
+
+  const setupAndStartRound1 = useCallback(
+    (inputs: { name?: string; players?: string[] }[]) => {
+      const teams = normalizeTeams(inputs);
+      const matches = generateRound1Matches(teams);
+      commitActiveData(() => ({
+        config: {
+          targetPoints: 15,
+          pointsPerWin: 2,
+          currentStage: 'round1',
+          round1SnapshotSaved: false,
+        },
+        teams,
+        matches,
+        round1Snapshot: null,
+        lotteryPairing: null,
+        playoffBracket: null,
+      }));
+    },
+    [commitActiveData],
+  );
+
+  const resetTournament = useCallback(() => {
+    commitActiveData(() => createEmptyState());
+  }, [commitActiveData]);
+
+  const beginMatch = useCallback(
+    (matchId: string, firstServingTeamId: string) => {
+      commitActiveData((prev) => {
+        const matches = prev.matches.map((m) => {
+          if (m.id === matchId) {
+            const hasProgress = m.scoreA > 0 || m.scoreB > 0 || m.firstPointScored;
+            if (hasProgress && m.status === 'scheduled') {
+              return { ...m, status: 'live' as const, updatedAt: new Date().toISOString() };
+            }
+            return startMatch(m, firstServingTeamId);
+          }
+          if (m.status === 'live') {
+            return { ...m, status: 'scheduled' as const, updatedAt: new Date().toISOString() };
+          }
+          return m;
+        });
+        return { ...prev, matches };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const point = useCallback(
+    (matchId: string) => {
+      updateMatch(matchId, (m) => scorePoint(m, state.config.targetPoints));
+    },
+    [state.config.targetPoints, updateMatch],
+  );
+
+  const sideOutAction = useCallback(
+    (matchId: string) => updateMatch(matchId, sideOut),
+    [updateMatch],
+  );
+
+  const undoAction = useCallback(
+    (matchId: string) => updateMatch(matchId, undoLastAction),
+    [updateMatch],
+  );
+
+  const setFinalScore = useCallback(
+    (matchId: string, scoreA: number, scoreB: number) => {
+      updateMatch(matchId, (m) =>
+        setDirectFinalScore(m, scoreA, scoreB, state.config.targetPoints),
+      );
+    },
+    [state.config.targetPoints, updateMatch],
+  );
+
+  const declareWinnerEarly = useCallback(
+    (matchId: string, winnerId: string, reason: EarlyReason) => {
+      updateMatch(matchId, (m) => declareEarlyWinner(m, winnerId, reason));
+    },
+    [updateMatch],
+  );
+
+  const runDigitalLottery = useCallback(
+    (override?: LotteryPairing) => {
+      commitActiveData((prev) => {
+        const pairing = override ?? createLotteryPairing(prev.teams);
+        const existingPlayIn = prev.matches.find((m) => m.stage === 'lottery_playin');
+        const playInMatch: Match = existingPlayIn
+          ? {
+              ...existingPlayIn,
+              teamAId: pairing.playInTeamAId,
+              teamBId: pairing.playInTeamBId,
+              servingTeamId: pairing.playInTeamAId,
+              status: 'scheduled',
+              scoreA: 0,
+              scoreB: 0,
+              winnerId: null,
+            }
+          : {
+              id: 'lottery-playin-1',
+              stage: 'lottery_playin',
+              matchOrder: prev.matches.length + 1,
+              court: 'Court 1',
+              teamAId: pairing.playInTeamAId,
+              teamBId: pairing.playInTeamBId,
+              status: 'scheduled',
+              scoreA: 0,
+              scoreB: 0,
+              servingTeamId: pairing.playInTeamAId,
+              serverNumber: 1,
+              firstPointScored: false,
+              dropUsedA: false,
+              dropUsedB: false,
+              turnStartedAt14: false,
+              winnerId: null,
+              earlyDecision: false,
+              earlyReason: null,
+              updatedAt: new Date().toISOString(),
+              undoStack: [],
+            };
+
+        const matches = existingPlayIn
+          ? prev.matches.map((m) => (m.id === existingPlayIn.id ? playInMatch : m))
+          : [...prev.matches, playInMatch];
+
+        return { ...prev, lotteryPairing: pairing, matches };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const addTiebreaker = useCallback(
+    (teamAId: string, teamBId: string, forStage: 'round1' | 'round2') => {
+      commitActiveData((prev) => ({
+        ...prev,
+        matches: [
+          ...prev.matches,
+          generateTiebreakerMatch(teamAId, teamBId, prev.matches.length + 1, forStage),
+        ],
+      }));
+    },
+    [commitActiveData],
+  );
+
+  const updateTeam = useCallback(
+    (teamId: string, name: string, players: string[]) => {
+      commitActiveData((prev) => {
+        const cleanPlayers = players.map((p) => p.trim()).filter(Boolean);
+        const cleanName =
+          name.trim() ||
+          (cleanPlayers.length >= 2
+            ? `${cleanPlayers[0]} & ${cleanPlayers[1]}`
+            : cleanPlayers[0] || teamId);
+
+        const teams = prev.teams.map((t) =>
+          t.id === teamId ? { ...t, name: cleanName, players: cleanPlayers } : t,
+        );
+        const round1Snapshot = prev.round1Snapshot
+          ? {
+              ...prev.round1Snapshot,
+              rows: prev.round1Snapshot.rows.map((r) =>
+                r.teamId === teamId ? { ...r, teamName: cleanName } : r,
+              ),
+            }
+          : null;
+
+        return { ...prev, teams, round1Snapshot };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const importBackupState = useCallback(
+    (rawJson: string): { ok: boolean; error?: string } => {
+      try {
+        const parsed = JSON.parse(rawJson) as TournamentState;
+        if (
+          !parsed ||
+          !parsed.config ||
+          !Array.isArray(parsed.teams) ||
+          !Array.isArray(parsed.matches)
+        ) {
+          return { ok: false, error: 'Invalid backup file format.' };
+        }
+        commitActiveData(() => parsed);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not parse JSON backup file.' };
+      }
+    },
+    [commitActiveData],
+  );
+
+  // Page Playoff actions
+  const generateAutoPlayoff = useCallback(() => {
+    commitActiveData((prev) => {
+      const seeds = computePlayoffSeeds(prev.teams, prev.matches, prev.config.pointsPerWin);
+      if (seeds.length < 4) return prev;
+      const bracket = createPlayoffBracket(
+        seeds as [string, string, string, string],
+        'auto',
+      );
+      const eliminatedIds = new Set(
+        prev.teams.filter((t) => !seeds.includes(t.id)).map((t) => t.id),
+      );
+      return {
+        ...prev,
+        teams: prev.teams.map((t) => ({
+          ...t,
+          eliminatedInRound1: eliminatedIds.has(t.id),
+        })),
+        playoffBracket: bracket,
+        config: { ...prev.config, currentStage: 'round2' },
+      };
+    });
+  }, [commitActiveData]);
+
+  const generateManualPlayoff = useCallback(
+    (seeds: [string, string, string, string]) => {
+      commitActiveData((prev) => {
+        const bracket = createPlayoffBracket(seeds, 'manual');
+        const eliminatedIds = new Set(
+          prev.teams.filter((t) => !seeds.includes(t.id)).map((t) => t.id),
+        );
+        return {
+          ...prev,
+          teams: prev.teams.map((t) => ({
+            ...t,
+            eliminatedInRound1: eliminatedIds.has(t.id),
+          })),
+          playoffBracket: bracket,
+          config: { ...prev.config, currentStage: 'round2' },
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const beginPlayoffMatch = useCallback(
+    (key: PlayoffMatchKey) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        return {
+          ...prev,
+          playoffBracket: startPlayoffMatch(prev.playoffBracket, key),
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const addPlayoffPoint = useCallback(
+    (key: PlayoffMatchKey, side: 'A' | 'B') => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const playoffBracket = scorePlayoffPoint(prev.playoffBracket, key, side);
+        const fDone =
+          playoffBracket.matches.F.status === 'completed' ||
+          playoffBracket.matches.F.status === 'walkover' ||
+          playoffBracket.matches.F.status === 'canceled';
+        return {
+          ...prev,
+          playoffBracket,
+          config: fDone ? { ...prev.config, currentStage: 'completed' } : prev.config,
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const setPlayoffMatchSets = useCallback(
+    (key: PlayoffMatchKey, sets: PlayoffSetScore[]) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const playoffBracket = updatePlayoffSets(prev.playoffBracket, key, sets);
+        const fDone =
+          playoffBracket.matches.F.status === 'completed' ||
+          playoffBracket.matches.F.status === 'walkover' ||
+          playoffBracket.matches.F.status === 'canceled';
+        return {
+          ...prev,
+          playoffBracket,
+          config: fDone ? { ...prev.config, currentStage: 'completed' } : prev.config,
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const walkoverPlayoffMatch = useCallback(
+    (key: PlayoffMatchKey, winnerId: string) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const playoffBracket = recordPlayoffWalkover(prev.playoffBracket, key, winnerId);
+        const fDone = key === 'F';
+        return {
+          ...prev,
+          playoffBracket,
+          config: fDone ? { ...prev.config, currentStage: 'completed' } : prev.config,
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const cancelPlayoffMatchAction = useCallback(
+    (key: PlayoffMatchKey) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const playoffBracket = cancelPlayoffMatch(prev.playoffBracket, key);
+        const fDone = key === 'F';
+        return {
+          ...prev,
+          playoffBracket,
+          config: fDone ? { ...prev.config, currentStage: 'completed' } : prev.config,
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
+  return {
+    hub,
+    activeTournament,
+    state,
+    online,
+    pendingCount,
+    selectTournament,
+    createTournament,
+    toggleArchiveTournament,
+    setupAndStartRound1,
+    resetTournament,
+    beginMatch,
+    point,
+    sideOut: sideOutAction,
+    undo: undoAction,
+    setFinalScore,
+    declareWinnerEarly,
+    runDigitalLottery,
+    addTiebreaker,
+    updateTeam,
+    importBackupState,
+    generateAutoPlayoff,
+    generateManualPlayoff,
+    beginPlayoffMatch,
+    addPlayoffPoint,
+    setPlayoffMatchSets,
+    walkoverPlayoffMatch,
+    cancelPlayoffMatch: cancelPlayoffMatchAction,
+  };
+}
