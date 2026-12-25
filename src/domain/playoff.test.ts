@@ -13,7 +13,7 @@ import {
 import { generateRound1Matches, normalizeTeams } from './scheduling';
 import type { Match } from './types';
 
-describe('Page Playoff bracket (4-team IPL-style)', () => {
+describe('Page Playoff bracket (4-team)', () => {
   it('validates rally scoring to 21, win by 2, hard cap at 30', () => {
     expect(getPlayoffSetWinner(21, 19)).toBe('A');
     expect(getPlayoffSetWinner(20, 20)).toBeNull();

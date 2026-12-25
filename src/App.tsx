@@ -512,7 +512,7 @@ function TournamentApp() {
               description={
                 adminUnlocked
                   ? 'Complete Round 1 or use Auto-Generate / Manual Seed Override in Admin.'
-                  : 'The Top 4 IPL-style Page Playoff bracket will appear here once Round 1 finishes.'
+                  : 'The Top 4 playoff bracket will appear here once Round 1 finishes.'
               }
             />
           )}
