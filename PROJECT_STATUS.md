@@ -14,7 +14,10 @@
   - Vercel project linked in `.vercel/project.json`: `projectName: "smashz"`, `projectId: "prj_t9WIoNT5TA9Rrm3qJ1KOaLmqabap"`.
   - SPA rewrite rule in `vercel.json`: `{ "source": "/(.*)", "destination": "/index.html" }`.
   - Environment config in `.env` and `.env.example`: `VITE_COMMITTEE_PIN=2580`.
-- **Exact Local Persistence Keys (Browser `localStorage` ONLY — NO IndexedDB):**
+- **Cloud Sync (Supabase Realtime):**
+  - `src/lib/supabase.ts` initializes `@supabase/supabase-js` from `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (gracefully disabled when env vars are missing so tests/offline mode never crash).
+  - Syncs `public.tournaments` (`id`, `name`, `data`, `admin_pin`, `updated_at`) with initial fetch, automatic seed push when empty, background upsert on every local change with offline retry queue (`pendingRecordsRef`), and Realtime `postgres_changes` subscription for live spectator updates across devices.
+- **Exact Local Persistence Keys (Browser `localStorage` offline cache/fallback):**
   - `smashz-hub-v1` — Multi-Tournament Hub (`TournamentHubState`: `tournaments[]`, `activeTournamentId`), managed in `src/state/useTournamentHub.ts`.
   - `smashz-tournament-v2` — Legacy single-tournament key preserved intact as a non-destructive backup after automatic migration into `idiots-hub`.
   - `smashz-admin-pin` — optional custom 4-digit Admin PIN overriding `VITE_COMMITTEE_PIN` / `'2580'` (`src/utils/adminPin.ts`).
@@ -85,7 +88,7 @@
 ## 3. Current Known Gaps / Bugs / Missing Features
 
 - **Missing `public/learnplus-logo.jpeg` Asset:** ~~Missing~~ **Resolved:** renamed `public/learnplus-logo.jpeg.jpeg` to `public/learnplus-logo.jpeg` (verified JPEG header `FF-D8-FF-E0`). `SponsorBadge` now renders it at `h-4 w-auto object-contain` with vertical centering.
-- **No Cloud Database or Realtime Sync:** There is no Firebase, Supabase, or backend API in the repo. All data is strictly local to the browser device in `localStorage`. Spectators on other phones cannot see live updates from the Admin phone.
+- **No Cloud Database or Realtime Sync:** ~~Missing~~ **Resolved:** Supabase Realtime sync (`src/lib/supabase.ts`, `src/state/useTournamentHub.ts`) now syncs Multi-Tournament Hub data, live scores, brackets, and Admin PIN across devices while keeping `localStorage` as offline cache/fallback.
 - **No IndexedDB / Persistent `syncQueue`:** `pendingCount` in `src/state/useTournament.ts` is an in-memory React state counter that increments while offline, resets to `0` on `online`, and does not flush to any server.
 - **Tiebreaker UI Not Wired Up:** `generateTiebreakerMatch` (`src/domain/scheduling.ts`) and `addTiebreaker` (`src/state/useTournament.ts`) exist, but neither `src/App.tsx` nor `src/screens/AdminScreen.tsx` exposes a button/modal to schedule a tiebreaker match.
 - **No Manual Override UI for Digital Lottery:** `runDigitalLottery(override?)` accepts a manual pairing argument, but Admin only calls `runDigitalLottery()` (random pairing only).
@@ -131,6 +134,7 @@
 - `src/screens/TournamentHubScreen.tsx` — Root Tournament Hub listing, `+ New Tournament` modal, archive/unarchive controls.
 - `src/components/SponsorBadge.tsx` — `"Sponsored by"` pill with logo and fallback.
 - `src/components/PlayoffBracketView.tsx` & `src/components/PlayoffControlsModal.tsx` — Visual **Map to Final** bracket, Manual Seed Override modal, and Best-of-3 Playoff Scoring / Walkover / Cancel sheet.
+- `src/lib/supabase.ts` — Safe Supabase client initialization, cloud serialization/deserialization helpers, fetch/upsert/PIN update helpers.
 - `src/utils/adminPin.ts` — Dynamic Admin PIN helper reading/writing `smashz-admin-pin` with fallback to `VITE_COMMITTEE_PIN || '2580'`.
 - `src/utils/adapters.ts` — Maps domain types to view component props and Team Drawer history.
 - `src/App.tsx` — App routing (`/` vs `/styleguide`), tab navigation, Admin PIN unlock persistence (`smashz-admin-unlocked`), Schedule `"Start Now"` confirmation sheet.
@@ -152,6 +156,7 @@
 
 ## 7. Changelog (Update After Every Prompt)
 
+- **2026-12-25 (Supabase Realtime sync):** Added `src/lib/supabase.ts` (safe env-var guard) and wired `useTournamentHub.ts` + `App.tsx` to sync Multi-Tournament Hub records, live scores, Page Playoff brackets, and Admin PIN with `public.tournaments` via `postgres_changes` Realtime while preserving `localStorage` offline cache and retry queue.
 - **2026-12-25 (Change Admin PIN):** Added `src/utils/adminPin.ts` (`smashz-admin-pin` overriding `VITE_COMMITTEE_PIN || '2580'`) and the `"Change Admin PIN"` modal in `AdminScreen.tsx` with inline validation, `"Save & Lock Admin"` handover toggle, success notice, and local-device helper note. Verified `npx vitest run` (`19/19`), `npm run build`, and `dist/learnplus-logo.jpeg`.
 - **2026-12-25 (Logo fix):** Found `public/learnplus-logo.jpeg.jpeg` (genuine JPEG) causing the `/learnplus-logo.jpeg` `<img>` fallback to plain `LEARNPLUS` text. Renamed it to `public/learnplus-logo.jpeg`, aligned `SponsorBadge.tsx` to `h-4 w-auto object-contain` with vertical centering and `imgFailed` reset on `logoUrl` change, and verified `npm run build`.
 - **2026-12-25:** Added Multi-Tournament Hub (`smashz-hub-v1`) with non-destructive migration of `smashz-tournament-v2` into `"Idiots Hub Badminton Tournament"`, sponsor branding field (`Sponsored by Learnplus`, `/learnplus-logo.jpeg` with text fallback since `public/` does not exist yet), login-free `?t=<slug>` shareable spectator links, Schedule `Live Now` + `All | Remaining | Done` filter pills, and full 4-team IPL-style Page Playoff bracket (`Q1`, `E`, `Q2`, `F`, best-of-3 to 21 cap 30, auto + manual seed override, walkover, canceled higher-seed advancement). Verified `npx vitest run` (`19/19` tests passing) and `npm run build` (zero errors).

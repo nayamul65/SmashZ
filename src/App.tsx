@@ -35,6 +35,9 @@ function getQueryTournamentSlug(): string | null {
 }
 
 function TournamentApp() {
+  const [activePin, setActivePin] = useState<string>(getActiveAdminPin);
+  const [pinUpdatedToast, setPinUpdatedToast] = useState(false);
+
   const {
     hub,
     activeTournament,
@@ -61,7 +64,10 @@ function TournamentApp() {
     setPlayoffMatchSets,
     walkoverPlayoffMatch,
     cancelPlayoffMatch,
-  } = useTournamentHub();
+    syncAdminPin,
+  } = useTournamentHub({
+    onRemotePinChange: (pin) => setActivePin(pin),
+  });
 
   const [view, setView] = useState<'hub' | 'tournament' | 'pin'>(() =>
     getQueryTournamentSlug() ? 'tournament' : 'hub',
@@ -81,8 +87,6 @@ function TournamentApp() {
       return false;
     }
   });
-  const [activePin, setActivePin] = useState<string>(getActiveAdminPin);
-  const [pinUpdatedToast, setPinUpdatedToast] = useState(false);
 
   // Sync URL ?t=<slug> on initial load
   useEffect(() => {
@@ -547,6 +551,7 @@ function TournamentApp() {
             currentPin={activePin}
             onPinChanged={(newPin, lockNow) => {
               setActivePin(newPin);
+              void syncAdminPin(newPin);
               setPinUpdatedToast(true);
               window.setTimeout(() => setPinUpdatedToast(false), 3000);
               if (lockNow) {

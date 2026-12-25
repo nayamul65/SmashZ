@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cancelPlayoffMatch,
   computePlayoffSeeds,
@@ -37,6 +37,16 @@ import type {
   TournamentRecord,
   TournamentState,
 } from '../domain/types';
+import {
+  deserializeTournamentFromCloud,
+  fetchAllTournaments,
+  isSupabaseConfigured,
+  supabase,
+  type TournamentRow,
+  updateTournamentPinInCloud,
+  upsertTournamentRow,
+} from '../lib/supabase';
+import { getActiveAdminPin, saveCustomAdminPin } from '../utils/adminPin';
 import { createDefaultSeedState, createEmptyState } from './useTournament';
 
 const HUB_STORAGE_KEY = 'smashz-hub-v1';
@@ -117,12 +127,94 @@ function loadHub(): TournamentHubState {
   }
 }
 
-export function useTournamentHub() {
+export interface UseTournamentHubOptions {
+  onRemotePinChange?: (pin: string) => void;
+}
+
+export function useTournamentHub(options: UseTournamentHubOptions = {}) {
+  const { onRemotePinChange } = options;
   const [hub, setHub] = useState<TournamentHubState>(loadHub);
   const [online, setOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [pendingCount, setPendingCount] = useState<number>(0);
+  const pendingRecordsRef = useRef<Map<string, TournamentRecord>>(new Map());
+  const hubRef = useRef<TournamentHubState>(hub);
+  hubRef.current = hub;
+  const onRemotePinChangeRef = useRef(onRemotePinChange);
+  onRemotePinChangeRef.current = onRemotePinChange;
+
+  const pushRecordToCloud = useCallback(async (record: TournamentRecord) => {
+    if (!isSupabaseConfigured) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      pendingRecordsRef.current.set(record.id, record);
+      setPendingCount(pendingRecordsRef.current.size);
+      return;
+    }
+    const ok = await upsertTournamentRow(record, getActiveAdminPin());
+    if (ok) {
+      pendingRecordsRef.current.delete(record.id);
+      setPendingCount(pendingRecordsRef.current.size);
+    } else {
+      pendingRecordsRef.current.set(record.id, record);
+      setPendingCount(pendingRecordsRef.current.size);
+    }
+  }, []);
+
+  const flushPendingQueue = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setPendingCount(0);
+      return;
+    }
+    const entries = Array.from(pendingRecordsRef.current.values());
+    for (const rec of entries) {
+      const ok = await upsertTournamentRow(rec, getActiveAdminPin());
+      if (ok) {
+        pendingRecordsRef.current.delete(rec.id);
+      }
+    }
+    setPendingCount(pendingRecordsRef.current.size);
+  }, []);
+
+  const applyRemoteRow = useCallback((row: TournamentRow) => {
+    if (/^\d{4}$/.test(row.admin_pin?.trim() ?? '')) {
+      const remotePin = row.admin_pin.trim();
+      try {
+        if (getActiveAdminPin() !== remotePin) {
+          saveCustomAdminPin(remotePin);
+          onRemotePinChangeRef.current?.(remotePin);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    setHub((prev) => {
+      const existing = prev.tournaments.find((t) => t.id === row.id);
+      const incomingTime = Date.parse(row.updated_at || '') || 0;
+      const existingTime = existing ? Date.parse(existing.updatedAt || '') || 0 : -1;
+
+      if (existing && incomingTime < existingTime) {
+        return prev;
+      }
+
+      const incoming = deserializeTournamentFromCloud(
+        row,
+        existing?.data ?? createEmptyState(),
+      );
+      const tournaments = existing
+        ? prev.tournaments.map((t) => (t.id === row.id ? incoming : t))
+        : [incoming, ...prev.tournaments];
+
+      const next: TournamentHubState = {
+        ...prev,
+        tournaments,
+        activeTournamentId: prev.activeTournamentId ?? incoming.id,
+      };
+      saveHub(next);
+      return next;
+    });
+  }, []);
 
   const commitHub = useCallback(
     (updater: TournamentHubState | ((prev: TournamentHubState) => TournamentHubState)) => {
@@ -139,10 +231,53 @@ export function useTournamentHub() {
     saveHub(hub);
   }, [hub]);
 
+  // Initial Supabase load & Realtime subscription
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+
+    const bootstrap = async () => {
+      const rows = await fetchAllTournaments();
+      if (cancelled || rows === null) return;
+
+      if (rows.length === 0) {
+        // Seed initial local Hub tournaments into empty Supabase table
+        for (const rec of hubRef.current.tournaments) {
+          await upsertTournamentRow(rec, getActiveAdminPin());
+        }
+        return;
+      }
+
+      for (const row of rows) {
+        applyRemoteRow(row);
+      }
+    };
+
+    void bootstrap();
+
+    const channel = supabase
+      .channel('public-tournaments-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tournaments' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            applyRemoteRow(payload.new as TournamentRow);
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void supabase?.removeChannel(channel);
+    };
+  }, [applyRemoteRow]);
+
   useEffect(() => {
     const handleOnline = () => {
       setOnline(true);
-      setPendingCount(0);
+      void flushPendingQueue();
     };
     const handleOffline = () => setOnline(false);
     window.addEventListener('online', handleOnline);
@@ -151,11 +286,11 @@ export function useTournamentHub() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [flushPendingQueue]);
 
   const markWrite = useCallback(() => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setPendingCount((c) => c + 1);
+      setPendingCount((c) => Math.max(c, pendingRecordsRef.current.size) + 1);
     }
   }, []);
 
@@ -249,19 +384,25 @@ export function useTournamentHub() {
   const commitActiveData = useCallback(
     (updater: (prev: TournamentState) => TournamentState) => {
       markWrite();
+      let updatedRecord: TournamentRecord | null = null;
       commitHub((prevHub) => {
         const targetId = prevHub.activeTournamentId ?? prevHub.tournaments[0]?.id;
         if (!targetId) return prevHub;
         const now = new Date().toISOString();
-        const tournaments = prevHub.tournaments.map((t) =>
-          t.id === targetId
-            ? { ...t, data: updater(t.data), updatedAt: now }
-            : t,
-        );
+        const tournaments = prevHub.tournaments.map((t) => {
+          if (t.id === targetId) {
+            updatedRecord = { ...t, data: updater(t.data), updatedAt: now };
+            return updatedRecord;
+          }
+          return t;
+        });
         return { ...prevHub, tournaments };
       });
+      if (updatedRecord) {
+        void pushRecordToCloud(updatedRecord);
+      }
     },
-    [commitHub, markWrite],
+    [commitHub, markWrite, pushRecordToCloud],
   );
 
   // Hub management
@@ -314,27 +455,45 @@ export function useTournamentHub() {
         };
       });
 
+      if (record) {
+        void pushRecordToCloud(record);
+      }
       return record;
     },
-    [commitHub],
+    [commitHub, pushRecordToCloud],
   );
 
   const toggleArchiveTournament = useCallback(
     (id: string) => {
+      let updatedRecord: TournamentRecord | null = null;
       commitHub((prev) => ({
         ...prev,
-        tournaments: prev.tournaments.map((t) =>
-          t.id === id
-            ? {
-                ...t,
-                status: t.status === 'active' ? 'archived' : 'active',
-                updatedAt: new Date().toISOString(),
-              }
-            : t,
-        ),
+        tournaments: prev.tournaments.map((t) => {
+          if (t.id === id) {
+            updatedRecord = {
+              ...t,
+              status: t.status === 'active' ? 'archived' : 'active',
+              updatedAt: new Date().toISOString(),
+            };
+            return updatedRecord;
+          }
+          return t;
+        }),
       }));
+      if (updatedRecord) {
+        void pushRecordToCloud(updatedRecord);
+      }
     },
-    [commitHub],
+    [commitHub, pushRecordToCloud],
+  );
+
+  const syncAdminPin = useCallback(
+    async (newPin: string) => {
+      const targetId = hubRef.current.activeTournamentId ?? hubRef.current.tournaments[0]?.id;
+      if (!targetId) return;
+      await updateTournamentPinInCloud(targetId, newPin);
+    },
+    [],
   );
 
   // Active tournament actions
@@ -695,5 +854,6 @@ export function useTournamentHub() {
     setPlayoffMatchSets,
     walkoverPlayoffMatch,
     cancelPlayoffMatch: cancelPlayoffMatchAction,
+    syncAdminPin,
   };
 }
