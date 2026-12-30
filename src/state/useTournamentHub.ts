@@ -910,6 +910,56 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
     [commitActiveData],
   );
 
+  const resetPlayoffMatch = useCallback(
+    (key: PlayoffMatchKey) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const pm = prev.playoffBracket.matches[key];
+        if (pm.status === 'locked' || !pm.teamAId || !pm.teamBId) return prev;
+
+        const resetMatch: Match = {
+          ...playoffMatchToMatch(pm),
+          scoreA: 0,
+          scoreB: 0,
+          status: 'scheduled',
+          winnerId: null,
+          servingTeamId: pm.teamAId,
+          serverNumber: 1,
+          firstPointScored: false,
+          dropUsedA: false,
+          dropUsedB: false,
+          turnStartedAt14: false,
+          earlyDecision: false,
+          earlyReason: null,
+          undoStack: [],
+          updatedAt: new Date().toISOString(),
+        };
+
+        const playoffBracket = applyMatchToPlayoffBracket(prev.playoffBracket, key, resetMatch);
+        // Ensure sets shows 0–0 on the card immediately
+        playoffBracket.matches[key] = {
+          ...playoffBracket.matches[key],
+          status: 'scheduled',
+          sets: [{ a: 0, b: 0 }],
+          winnerId: null,
+          loserId: null,
+          reason: null,
+          undoStack: [],
+        };
+
+        return {
+          ...prev,
+          playoffBracket,
+          config:
+            key === 'F' && prev.config.currentStage === 'completed'
+              ? { ...prev.config, currentStage: 'round2' }
+              : prev.config,
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
   const cancelPlayoffMatchAction = useCallback(
     (key: PlayoffMatchKey) => {
       commitActiveData((prev) => {
@@ -955,6 +1005,7 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
     walkoverPlayoffMatch,
     beginPlayoffScoring,
     updatePlayoffScoring,
+    resetPlayoffMatch,
     cancelPlayoffMatch: cancelPlayoffMatchAction,
     syncAdminPin,
   };

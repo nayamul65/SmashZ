@@ -69,6 +69,7 @@ function TournamentApp() {
     generateManualPlayoff,
     beginPlayoffScoring,
     updatePlayoffScoring,
+    resetPlayoffMatch,
     cancelPlayoffMatch,
     syncAdminPin,
   } = useTournamentHub({
@@ -85,6 +86,7 @@ function TournamentApp() {
   const [scheduleStartMatch, setScheduleStartMatch] = useState<Match | null>(null);
   const [activePlayoffKey, setActivePlayoffKey] = useState<PlayoffMatchKey | null>(null);
   const [playoffMoreOpen, setPlayoffMoreOpen] = useState(false);
+  const [showPlayoffResetConfirm, setShowPlayoffResetConfirm] = useState(false);
   const [playoffDirectA, setPlayoffDirectA] = useState('15');
   const [playoffDirectB, setPlayoffDirectB] = useState('10');
   const [playoffDirectErr, setPlayoffDirectErr] = useState<string | null>(null);
@@ -764,10 +766,52 @@ function TournamentApp() {
                     >
                       More Options (Walkover / Cancel / Direct Score)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPlayoffResetConfirm(true)}
+                      className="w-full h-[52px] rounded-btn border border-red-brand text-red-brand font-semibold text-[14px] active:bg-red-soft"
+                    >
+                      Reset Match (0–0, Scheduled)
+                    </button>
                   </div>
                 </div>
               )}
             </div>
+
+            {showPlayoffResetConfirm && (
+              <div className="fixed inset-0 z-[70] flex items-end justify-center" role="dialog" aria-modal="true">
+                <div className="absolute inset-0 bg-ink/45" onClick={() => setShowPlayoffResetConfirm(false)} />
+                <div className="relative w-full max-w-lg bg-bg rounded-t-card border-t border-line p-5 space-y-4">
+                  <h2 className="font-display font-extrabold text-[24px] uppercase text-ink">
+                    Reset {pm.label}?
+                  </h2>
+                  <p className="text-[14px] text-muted">
+                    This clears scores to <strong>0–0</strong>, resets status to <strong>SCHEDULED</strong>, clears serve/drop flags and undo history, and syncs to Supabase immediately.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowPlayoffResetConfirm(false)}
+                      className="h-[52px] rounded-btn border border-line bg-surface font-semibold text-ink"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetPlayoffMatch(activePlayoffKey);
+                        setShowPlayoffResetConfirm(false);
+                        setPlayoffMoreOpen(false);
+                        setActivePlayoffKey(null);
+                      }}
+                      className="h-[52px] rounded-btn bg-red-brand text-bg font-semibold"
+                    >
+                      Confirm Reset
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {playoffMoreOpen && (
               <div className="fixed inset-0 z-[60] flex items-end justify-center" role="dialog" aria-modal="true">
@@ -884,6 +928,13 @@ function TournamentApp() {
                       className="w-full h-[46px] rounded-btn border border-amber-brand bg-amber-soft text-ink text-[13px] font-semibold"
                     >
                       Cancel Match (Higher Seed Advances)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPlayoffResetConfirm(true)}
+                      className="w-full h-[46px] rounded-btn border border-red-brand text-red-brand text-[13px] font-semibold active:bg-red-soft"
+                    >
+                      Reset Match (0–0, Scheduled)
                     </button>
                   </div>
                 </div>
