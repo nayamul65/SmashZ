@@ -141,6 +141,16 @@ export interface PlayoffMatch {
   reason?: string | null;
   dependencyLabel?: string | null;
   updatedAt: string;
+  /** Shared live scoring engine fields (identical to Round 1 Match) */
+  servingTeamId?: string;
+  serverNumber?: 1 | 2;
+  firstPointScored?: boolean;
+  dropUsedA?: boolean;
+  dropUsedB?: boolean;
+  turnStartedAt14?: boolean;
+  earlyDecision?: boolean;
+  earlyReason?: EarlyReason | null;
+  undoStack?: MatchSnapshot[];
 }
 
 export interface PlayoffBracket {

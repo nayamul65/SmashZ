@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  applyMatchToPlayoffBracket,
   cancelPlayoffMatch,
   computePlayoffSeeds,
   createPlayoffBracket,
   normalizePlayoffBracket,
+  playoffMatchToMatch,
   recordPlayoffWalkover,
   scorePlayoffPoint,
   startPlayoffMatch,
@@ -866,6 +868,48 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
     [commitActiveData],
   );
 
+  const beginPlayoffScoring = useCallback(
+    (key: PlayoffMatchKey, firstServingTeamId: string) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const pm = prev.playoffBracket.matches[key];
+        if (pm.status === 'locked' || !pm.teamAId || !pm.teamBId) return prev;
+        const asMatch = playoffMatchToMatch(pm);
+        const started = startMatch(asMatch, firstServingTeamId);
+        // Pause any other live match (Round 1 or playoff)
+        const pausedMatches = prev.matches.map((m) =>
+          m.status === 'live'
+            ? { ...m, status: 'scheduled' as const, updatedAt: new Date().toISOString() }
+            : m,
+        );
+        const playoffBracket = applyMatchToPlayoffBracket(prev.playoffBracket, key, started);
+        return { ...prev, matches: pausedMatches, playoffBracket };
+      });
+    },
+    [commitActiveData],
+  );
+
+  const updatePlayoffScoring = useCallback(
+    (key: PlayoffMatchKey, updater: (m: Match) => Match) => {
+      commitActiveData((prev) => {
+        if (!prev.playoffBracket) return prev;
+        const pm = prev.playoffBracket.matches[key];
+        const nextMatch = updater(playoffMatchToMatch(pm));
+        const playoffBracket = applyMatchToPlayoffBracket(prev.playoffBracket, key, nextMatch);
+        const fDone =
+          playoffBracket.matches.F.status === 'completed' ||
+          playoffBracket.matches.F.status === 'walkover' ||
+          playoffBracket.matches.F.status === 'canceled';
+        return {
+          ...prev,
+          playoffBracket,
+          config: fDone ? { ...prev.config, currentStage: 'completed' } : prev.config,
+        };
+      });
+    },
+    [commitActiveData],
+  );
+
   const cancelPlayoffMatchAction = useCallback(
     (key: PlayoffMatchKey) => {
       commitActiveData((prev) => {
@@ -909,6 +953,8 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
     addPlayoffPoint,
     setPlayoffMatchSets,
     walkoverPlayoffMatch,
+    beginPlayoffScoring,
+    updatePlayoffScoring,
     cancelPlayoffMatch: cancelPlayoffMatchAction,
     syncAdminPin,
   };

@@ -211,10 +211,10 @@ function MatchCard({
           }`}
         >
           {match.status === 'scheduled'
-            ? `Start / Score ${match.key}`
+            ? `Start Now (${match.key})`
             : match.status === 'live'
-            ? `Score ${match.key}`
-            : `Edit ${match.key}`}
+            ? `Live Scoring (${match.key})`
+            : `Re-open / Edit (${match.key})`}
         </button>
       )}
     </div>

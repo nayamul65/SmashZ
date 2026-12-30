@@ -1,19 +1,26 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, Share2 } from 'lucide-react';
+import { ChevronLeft, Share2, X } from 'lucide-react';
 import { AdminPinGate } from './components/AdminPinGate';
 import { AppShell, type NavTab } from './components/AppShell';
 import { ChampionCard } from './components/ChampionCard';
 import { LiveScoreboardCard } from './components/LiveScoreboardCard';
 import { PlayoffBracketView } from './components/PlayoffBracketView';
-import { PlayoffMatchModal } from './components/PlayoffControlsModal';
 import { ScheduleRow } from './components/ScheduleRow';
+import { ScoringConsole } from './components/ScoringConsole';
 import { SponsorBadge } from './components/SponsorBadge';
 import { StandingsTable } from './components/StandingsTable';
 import { EmptyState } from './components/StateViews';
 import { TeamDrawer } from './components/TeamDrawer';
-import { getPlayoffPlacements } from './domain/playoff';
+import { getPlayoffPlacements, playoffMatchToMatch } from './domain/playoff';
+import {
+  declareEarlyWinner,
+  scorePoint,
+  setDirectFinalScore,
+  sideOut as sideOutRule,
+  undoLastAction,
+} from './domain/scoring';
 import { computeStandings, stageLabel } from './domain/scheduling';
-import type { Match, PlayoffMatchKey } from './domain/types';
+import type { EarlyReason, Match, PlayoffMatchKey } from './domain/types';
 import { AdminScreen } from './screens/AdminScreen';
 import { TournamentHubScreen } from './screens/TournamentHubScreen';
 import { useTournamentHub } from './state/useTournamentHub';
@@ -60,9 +67,8 @@ function TournamentApp() {
     importBackupState,
     generateAutoPlayoff,
     generateManualPlayoff,
-    addPlayoffPoint,
-    setPlayoffMatchSets,
-    walkoverPlayoffMatch,
+    beginPlayoffScoring,
+    updatePlayoffScoring,
     cancelPlayoffMatch,
     syncAdminPin,
   } = useTournamentHub({
@@ -78,6 +84,11 @@ function TournamentApp() {
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [scheduleStartMatch, setScheduleStartMatch] = useState<Match | null>(null);
   const [activePlayoffKey, setActivePlayoffKey] = useState<PlayoffMatchKey | null>(null);
+  const [playoffMoreOpen, setPlayoffMoreOpen] = useState(false);
+  const [playoffDirectA, setPlayoffDirectA] = useState('15');
+  const [playoffDirectB, setPlayoffDirectB] = useState('10');
+  const [playoffDirectErr, setPlayoffDirectErr] = useState<string | null>(null);
+  const [playoffEarlyReason, setPlayoffEarlyReason] = useState<EarlyReason>('Walkover / Forfeit');
   const [shareToast, setShareToast] = useState(false);
 
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(() => {
@@ -193,7 +204,14 @@ function TournamentApp() {
     );
   }
 
-  const liveMatch = state.matches.find((m) => m.status === 'live') ?? null;
+  const livePlayoffEntry = state.playoffBracket
+    ? (['F', 'Q2', 'E', 'Q1'] as PlayoffMatchKey[])
+        .map((k) => state.playoffBracket!.matches[k])
+        .find((pm) => pm.status === 'live') ?? null
+    : null;
+  const liveMatch =
+    state.matches.find((m) => m.status === 'live') ??
+    (livePlayoffEntry ? playoffMatchToMatch(livePlayoffEntry) : null);
   const nextScheduled = state.matches.find((m) => m.status === 'scheduled') ?? null;
   const playoffPlacements = getPlayoffPlacements(state.playoffBracket);
   const finalMatch = state.matches.find((m) => m.stage === 'final') ?? null;
@@ -657,18 +675,223 @@ function TournamentApp() {
         </div>
       )}
 
-      {activePlayoffKey && state.playoffBracket && adminUnlocked && (
-        <PlayoffMatchModal
-          bracket={state.playoffBracket}
-          matchKey={activePlayoffKey}
-          teams={state.teams}
-          onClose={() => setActivePlayoffKey(null)}
-          onPoint={addPlayoffPoint}
-          onSaveSets={setPlayoffMatchSets}
-          onWalkover={walkoverPlayoffMatch}
-          onCancelMatch={cancelPlayoffMatch}
-        />
-      )}
+      {activePlayoffKey && state.playoffBracket && adminUnlocked && (() => {
+        const pm = state.playoffBracket.matches[activePlayoffKey];
+        if (!pm || !pm.teamAId || !pm.teamBId) return null;
+        const asMatch = playoffMatchToMatch(pm);
+        const viewMatch = { ...toViewMatch(asMatch, state.teams), stageLabel: pm.label };
+        const nameA = teamNameById(state.teams, pm.teamAId);
+        const nameB = teamNameById(state.teams, pm.teamBId);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex flex-col bg-bg overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${pm.label} live scoring`}
+          >
+            <div className="sticky top-0 z-10 h-topbar bg-bg border-b border-line px-4 flex items-center justify-between max-w-lg w-full mx-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setPlayoffMoreOpen(false);
+                  setActivePlayoffKey(null);
+                }}
+                className="min-h-[44px] -ml-2 px-2 inline-flex items-center gap-1 text-[14px] font-semibold text-muted hover:text-ink"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                Back to Bracket
+              </button>
+              <span className="font-display font-extrabold text-[18px] uppercase text-ink">
+                {pm.label}
+              </span>
+            </div>
+
+            <div className="max-w-lg w-full mx-auto px-4 py-5 space-y-4">
+              {pm.status === 'live' ? (
+                <ScoringConsole
+                  match={viewMatch}
+                  onPoint={() =>
+                    updatePlayoffScoring(activePlayoffKey, (m) => scorePoint(m, 15))
+                  }
+                  onSideOut={() => updatePlayoffScoring(activePlayoffKey, sideOutRule)}
+                  onUndo={() => updatePlayoffScoring(activePlayoffKey, undoLastAction)}
+                  onMore={() => {
+                    setPlayoffDirectA(String(asMatch.scoreA || 15));
+                    setPlayoffDirectB(String(asMatch.scoreB || 10));
+                    setPlayoffDirectErr(null);
+                    setPlayoffMoreOpen(true);
+                  }}
+                  onSelectTeam={setSelectedTeamId}
+                />
+              ) : (
+                <div className="rounded-card border border-line bg-surface p-4 space-y-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                    {pm.status === 'scheduled'
+                      ? 'Ready to Start • Single Game to 15'
+                      : `Completed (${asMatch.scoreA}–${asMatch.scoreB}) • Re-open or Override`}
+                  </div>
+                  <div className="font-display font-extrabold text-[26px] leading-tight text-ink">
+                    {nameA} vs {nameB}
+                  </div>
+                  <p className="text-[13px] text-muted">
+                    Pick which team serves first to launch the live Round 1 scoring console:
+                  </p>
+                  <div className="grid grid-cols-1 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => beginPlayoffScoring(activePlayoffKey, pm.teamAId!)}
+                      className="w-full h-[56px] rounded-btn bg-emerald-brand text-bg font-display font-bold text-[20px] uppercase active:opacity-90"
+                    >
+                      {nameA} Serves First
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => beginPlayoffScoring(activePlayoffKey, pm.teamBId!)}
+                      className="w-full h-[56px] rounded-btn bg-ink text-bg font-display font-bold text-[20px] uppercase active:opacity-90"
+                    >
+                      {nameB} Serves First
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlayoffDirectA(String(asMatch.scoreA || 15));
+                        setPlayoffDirectB(String(asMatch.scoreB || 10));
+                        setPlayoffDirectErr(null);
+                        setPlayoffMoreOpen(true);
+                      }}
+                      className="w-full h-[52px] rounded-btn border border-line bg-bg text-ink font-semibold text-[14px]"
+                    >
+                      More Options (Walkover / Cancel / Direct Score)
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {playoffMoreOpen && (
+              <div className="fixed inset-0 z-[60] flex items-end justify-center" role="dialog" aria-modal="true">
+                <div className="absolute inset-0 bg-ink/45" onClick={() => setPlayoffMoreOpen(false)} />
+                <div className="relative w-full max-w-lg bg-bg rounded-t-card border-t border-line p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-display font-extrabold text-[24px] uppercase text-ink">
+                      {pm.label} Options
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setPlayoffMoreOpen(false)}
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-btn text-muted"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                      Direct Final Score (Winner must be 15)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={15}
+                        value={playoffDirectA}
+                        onChange={(e) => setPlayoffDirectA(e.target.value)}
+                        aria-label={`Score ${nameA}`}
+                        className="h-[48px] rounded-btn border border-line bg-surface px-3 font-display font-bold text-[22px] text-ink tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={15}
+                        value={playoffDirectB}
+                        onChange={(e) => setPlayoffDirectB(e.target.value)}
+                        aria-label={`Score ${nameB}`}
+                        className="h-[48px] rounded-btn border border-line bg-surface px-3 font-display font-bold text-[22px] text-ink tabular-nums"
+                      />
+                    </div>
+                    {playoffDirectErr && (
+                      <p className="text-[13px] font-semibold text-red-brand">{playoffDirectErr}</p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          setPlayoffDirectErr(null);
+                          updatePlayoffScoring(activePlayoffKey, (m) =>
+                            setDirectFinalScore(m, Number(playoffDirectA), Number(playoffDirectB), 15),
+                          );
+                          setPlayoffMoreOpen(false);
+                          setActivePlayoffKey(null);
+                        } catch (err) {
+                          setPlayoffDirectErr(err instanceof Error ? err.message : 'Invalid score.');
+                        }
+                      }}
+                      className="w-full h-[52px] rounded-btn bg-emerald-brand text-bg font-semibold text-[15px]"
+                    >
+                      Save Final Score
+                    </button>
+                  </div>
+
+                  <div className="border-t border-line pt-3 space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                      Declare Winner Early / Walkover
+                    </p>
+                    <select
+                      value={playoffEarlyReason}
+                      onChange={(e) => setPlayoffEarlyReason(e.target.value as EarlyReason)}
+                      className="w-full h-[46px] rounded-btn border border-line bg-surface px-3 text-[14px] text-ink"
+                    >
+                      <option value="Walkover / Forfeit">Walkover / Forfeit</option>
+                      <option value="Injury / Retired">Injury / Retired</option>
+                      <option value="Committee Decision">Committee Decision</option>
+                    </select>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updatePlayoffScoring(activePlayoffKey, (m) =>
+                            declareEarlyWinner(m, pm.teamAId!, playoffEarlyReason),
+                          );
+                          setPlayoffMoreOpen(false);
+                          setActivePlayoffKey(null);
+                        }}
+                        className="h-[48px] rounded-btn border border-red-brand text-red-brand text-[13px] font-semibold truncate px-2"
+                      >
+                        Win: {nameA}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updatePlayoffScoring(activePlayoffKey, (m) =>
+                            declareEarlyWinner(m, pm.teamBId!, playoffEarlyReason),
+                          );
+                          setPlayoffMoreOpen(false);
+                          setActivePlayoffKey(null);
+                        }}
+                        className="h-[48px] rounded-btn border border-red-brand text-red-brand text-[13px] font-semibold truncate px-2"
+                      >
+                        Win: {nameB}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelPlayoffMatch(activePlayoffKey);
+                        setPlayoffMoreOpen(false);
+                        setActivePlayoffKey(null);
+                      }}
+                      className="w-full h-[46px] rounded-btn border border-amber-brand bg-amber-soft text-ink text-[13px] font-semibold"
+                    >
+                      Cancel Match (Higher Seed Advances)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <TeamDrawer
         team={drawerTeam}

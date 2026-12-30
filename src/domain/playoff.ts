@@ -538,6 +538,94 @@ export function cancelPlayoffMatch(
   });
 }
 
+export function playoffMatchToMatch(pm: PlayoffMatch, orderOffset = 100): Match {
+  const orderMap: Record<PlayoffMatchKey, number> = { Q1: 1, E: 2, Q2: 3, F: 4 };
+  const score = getPlayoffGameScore(pm);
+  const teamAId = pm.teamAId ?? '';
+  const teamBId = pm.teamBId ?? '';
+  const normalizedStatus: Match['status'] =
+    pm.status === 'live'
+      ? 'live'
+      : isFinishedStatus(pm.status)
+      ? 'completed'
+      : 'scheduled';
+
+  return {
+    id: `playoff-${pm.key}`,
+    stage: pm.key === 'F' ? 'final' : 'round2',
+    matchOrder: orderOffset + orderMap[pm.key],
+    court: 'Court 1',
+    teamAId,
+    teamBId,
+    status: normalizedStatus,
+    scoreA: score.a,
+    scoreB: score.b,
+    servingTeamId: pm.servingTeamId || teamAId,
+    serverNumber: pm.serverNumber ?? 1,
+    firstPointScored: Boolean(pm.firstPointScored),
+    dropUsedA: Boolean(pm.dropUsedA),
+    dropUsedB: Boolean(pm.dropUsedB),
+    turnStartedAt14: Boolean(pm.turnStartedAt14),
+    winnerId: pm.winnerId,
+    earlyDecision: Boolean(pm.earlyDecision || pm.status === 'walkover'),
+    earlyReason: pm.earlyReason ?? (pm.status === 'walkover' ? 'Walkover / Forfeit' : null),
+    undoStack: pm.undoStack ?? [],
+    updatedAt: pm.updatedAt,
+  };
+}
+
+export function applyMatchToPlayoffBracket(
+  bracket: PlayoffBracket,
+  key: PlayoffMatchKey,
+  m: Match,
+): PlayoffBracket {
+  const prev = bracket.matches[key];
+  const loserId =
+    m.status === 'completed' && m.winnerId && prev.teamAId && prev.teamBId
+      ? m.winnerId === prev.teamAId
+        ? prev.teamBId
+        : prev.teamAId
+      : null;
+
+  const status: PlayoffMatch['status'] =
+    m.status === 'completed'
+      ? m.earlyDecision && m.earlyReason === 'Walkover / Forfeit'
+        ? 'walkover'
+        : 'completed'
+      : m.status === 'live'
+      ? 'live'
+      : 'scheduled';
+
+  const updated: PlayoffMatch = {
+    ...prev,
+    status,
+    sets: m.scoreA > 0 || m.scoreB > 0 || m.status === 'live' || m.status === 'completed'
+      ? [{ a: m.scoreA, b: m.scoreB }]
+      : [],
+    winnerId: m.status === 'completed' ? m.winnerId : null,
+    loserId,
+    reason: m.earlyDecision ? m.earlyReason : null,
+    servingTeamId: m.servingTeamId,
+    serverNumber: m.serverNumber,
+    firstPointScored: m.firstPointScored,
+    dropUsedA: m.dropUsedA,
+    dropUsedB: m.dropUsedB,
+    turnStartedAt14: m.turnStartedAt14,
+    earlyDecision: m.earlyDecision,
+    earlyReason: m.earlyReason,
+    undoStack: m.undoStack,
+    updatedAt: m.updatedAt,
+  };
+
+  return recalculatePlayoffBracket({
+    ...bracket,
+    matches: {
+      ...bracket.matches,
+      [key]: updated,
+    },
+  });
+}
+
 export interface PlayoffPlacements {
   championId: string | null;
   runnerUpId: string | null;
