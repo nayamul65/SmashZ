@@ -7,52 +7,47 @@ import type {
   Team,
 } from './types';
 
-export const PLAYOFF_TARGET_POINTS = 21;
-export const PLAYOFF_CAP_POINTS = 30;
+export const PLAYOFF_TARGET_POINTS = 15;
+export const PLAYOFF_CAP_POINTS = 15;
 
 /**
- * Determine winner of a single rally-scoring badminton set to 21,
- * win by 2, hard cap at 30. Cannot end in a tie.
+ * Determine winner of a single game to 15 (no deuce, cannot end in a tie).
+ * Matches the exact same single-game format as Round 1.
  */
 export function getPlayoffSetWinner(a: number, b: number): 'A' | 'B' | null {
   if (!Number.isInteger(a) || !Number.isInteger(b)) return null;
   if (a < 0 || b < 0 || a > PLAYOFF_CAP_POINTS || b > PLAYOFF_CAP_POINTS) return null;
   if (a === b) return null;
 
-  if (a === PLAYOFF_CAP_POINTS && b < PLAYOFF_CAP_POINTS) return 'A';
-  if (b === PLAYOFF_CAP_POINTS && a < PLAYOFF_CAP_POINTS) return 'B';
-
-  if (a >= PLAYOFF_TARGET_POINTS && a - b >= 2) return 'A';
-  if (b >= PLAYOFF_TARGET_POINTS && b - a >= 2) return 'B';
+  if (a === PLAYOFF_TARGET_POINTS && b < PLAYOFF_TARGET_POINTS) return 'A';
+  if (b === PLAYOFF_TARGET_POINTS && a < PLAYOFF_TARGET_POINTS) return 'B';
 
   return null;
 }
 
 /**
- * Validate whether a set score represents a legal in-progress or completed
- * rally-scoring set to 21 (cap 30).
+ * Validate whether a single-game score is legal (integers 0–15, not 15–15).
  */
 export function isValidPlayoffSetScore(a: number, b: number): boolean {
   if (!Number.isInteger(a) || !Number.isInteger(b)) return false;
   if (a < 0 || b < 0 || a > PLAYOFF_CAP_POINTS || b > PLAYOFF_CAP_POINTS) return false;
-  if (a === PLAYOFF_CAP_POINTS && b === PLAYOFF_CAP_POINTS) return false;
-
-  const high = Math.max(a, b);
-  const low = Math.min(a, b);
-  // Above 21, scores cannot exceed the winning margin of 2 (unless capped at 30-28/30-29)
-  if (high > PLAYOFF_TARGET_POINTS && high - low > 2) return false;
+  if (a === PLAYOFF_TARGET_POINTS && b === PLAYOFF_TARGET_POINTS) return false;
   return true;
 }
 
 export function getSetsWon(sets: PlayoffSetScore[]): { a: number; b: number } {
-  let a = 0;
-  let b = 0;
-  for (const s of sets) {
-    const w = getPlayoffSetWinner(s.a, s.b);
-    if (w === 'A') a += 1;
-    else if (w === 'B') b += 1;
-  }
-  return { a, b };
+  const first = sets[0];
+  if (!first) return { a: 0, b: 0 };
+  const w = getPlayoffSetWinner(first.a, first.b);
+  if (w === 'A') return { a: 1, b: 0 };
+  if (w === 'B') return { a: 0, b: 1 };
+  return { a: 0, b: 0 };
+}
+
+export function getPlayoffGameScore(match: PlayoffMatch): PlayoffSetScore {
+  const first = match.sets[0];
+  if (!first) return { a: 0, b: 0 };
+  return { a: first.a, b: first.b };
 }
 
 /**
@@ -156,6 +151,46 @@ function getSeedOfTeam(bracket: PlayoffBracket, teamId: string | null): number |
   if (!teamId) return null;
   const idx = bracket.seeds.indexOf(teamId);
   return idx >= 0 ? idx + 1 : null;
+}
+
+/**
+ * Normalize legacy Best-of-3 / false-walkover playoff records so any match
+ * that already has a valid 15-point single-game score (e.g. Q1: 10–15, Q2: 15–8)
+ * displays cleanly as a normal COMPLETED/FINAL match with no Walkover badge.
+ */
+export function normalizePlayoffBracket(bracket: PlayoffBracket): PlayoffBracket {
+  const keys: PlayoffMatchKey[] = ['Q1', 'E', 'Q2', 'F'];
+  const matches = { ...bracket.matches };
+
+  for (const key of keys) {
+    const m = matches[key];
+    if (!m) continue;
+    const first = m.sets?.[0];
+    if (!first) continue;
+
+    const collapsedSets = [{ a: first.a, b: first.b }];
+    const winnerSide = getPlayoffSetWinner(first.a, first.b);
+
+    if (winnerSide && m.teamAId && m.teamBId) {
+      const winnerId = winnerSide === 'A' ? m.teamAId : m.teamBId;
+      const loserId = winnerSide === 'A' ? m.teamBId : m.teamAId;
+      matches[key] = {
+        ...m,
+        sets: collapsedSets,
+        status: m.status === 'canceled' ? 'canceled' : 'completed',
+        winnerId,
+        loserId,
+        reason: m.status === 'canceled' ? m.reason : null,
+      };
+    } else if (m.sets.length > 1) {
+      matches[key] = {
+        ...m,
+        sets: collapsedSets,
+      };
+    }
+  }
+
+  return recalculatePlayoffBracket({ ...bracket, matches });
 }
 
 export function createPlayoffBracket(
@@ -355,7 +390,7 @@ export function startPlayoffMatch(
   if (m.status === 'locked' || !m.teamAId || !m.teamBId) {
     throw new Error(`${m.label} is locked until prerequisite matches finish.`);
   }
-  const sets = m.sets.length > 0 ? m.sets : [{ a: 0, b: 0 }];
+  const sets = m.sets.length > 0 ? [{ a: m.sets[0].a, b: m.sets[0].b }] : [{ a: 0, b: 0 }];
   return recalculatePlayoffBracket({
     ...bracket,
     matches: {
@@ -383,22 +418,21 @@ export function updatePlayoffSets(
     throw new Error(`${m.label} is locked until prerequisite matches finish.`);
   }
 
-  for (const s of sets) {
-    if (!isValidPlayoffSetScore(s.a, s.b)) {
-      throw new Error('Set scores must be 0–30, rally scoring to 21 (win by 2, hard cap 30).');
-    }
+  const single = sets[0] ?? { a: 0, b: 0 };
+  if (!isValidPlayoffSetScore(single.a, single.b)) {
+    throw new Error('Scores must be integers between 0 and 15 (winner must reach 15).');
   }
 
-  const wins = getSetsWon(sets);
-  let status: PlayoffMatch['status'] = sets.some((s) => s.a > 0 || s.b > 0) ? 'live' : 'scheduled';
+  const winnerSide = getPlayoffSetWinner(single.a, single.b);
+  let status: PlayoffMatch['status'] = single.a > 0 || single.b > 0 ? 'live' : 'scheduled';
   let winnerId: string | null = null;
   let loserId: string | null = null;
 
-  if (wins.a >= 2) {
+  if (winnerSide === 'A') {
     status = 'completed';
     winnerId = m.teamAId;
     loserId = m.teamBId;
-  } else if (wins.b >= 2) {
+  } else if (winnerSide === 'B') {
     status = 'completed';
     winnerId = m.teamBId;
     loserId = m.teamAId;
@@ -410,7 +444,7 @@ export function updatePlayoffSets(
       ...bracket.matches,
       [key]: {
         ...m,
-        sets,
+        sets: [single],
         status,
         winnerId,
         loserId,
@@ -432,29 +466,11 @@ export function scorePlayoffPoint(
   }
   if (isFinishedStatus(m.status)) return bracket;
 
-  const sets = m.sets.length > 0 ? m.sets.map((s) => ({ ...s })) : [{ a: 0, b: 0 }];
-  let activeIdx = sets.findIndex((s) => getPlayoffSetWinner(s.a, s.b) === null);
-  if (activeIdx === -1) {
-    const wins = getSetsWon(sets);
-    if (wins.a >= 2 || wins.b >= 2 || sets.length >= 3) return bracket;
-    sets.push({ a: 0, b: 0 });
-    activeIdx = sets.length - 1;
-  }
+  const current = m.sets[0] ?? { a: 0, b: 0 };
+  const nextA = side === 'A' ? Math.min(PLAYOFF_TARGET_POINTS, current.a + 1) : current.a;
+  const nextB = side === 'B' ? Math.min(PLAYOFF_TARGET_POINTS, current.b + 1) : current.b;
 
-  const current = sets[activeIdx];
-  const nextA = side === 'A' ? Math.min(PLAYOFF_CAP_POINTS, current.a + 1) : current.a;
-  const nextB = side === 'B' ? Math.min(PLAYOFF_CAP_POINTS, current.b + 1) : current.b;
-  sets[activeIdx] = { a: nextA, b: nextB };
-
-  // If this set just ended and match isn't over yet, auto-open next set
-  if (getPlayoffSetWinner(nextA, nextB) !== null) {
-    const wins = getSetsWon(sets);
-    if (wins.a < 2 && wins.b < 2 && sets.length < 3) {
-      sets.push({ a: 0, b: 0 });
-    }
-  }
-
-  return updatePlayoffSets(bracket, key, sets);
+  return updatePlayoffSets(bracket, key, [{ a: nextA, b: nextB }]);
 }
 
 export function recordPlayoffWalkover(

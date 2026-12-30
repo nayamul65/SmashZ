@@ -1,5 +1,5 @@
 import { ReactNode } from 'react';
-import { Activity, CalendarDays, ListOrdered, ShieldCheck } from 'lucide-react';
+import { Activity, CalendarDays, ListOrdered, Lock, ShieldCheck } from 'lucide-react';
 import { Wordmark } from './Wordmark';
 import { SyncPill } from './StatusPill';
 
@@ -10,6 +10,8 @@ interface AppShellProps {
   onTabChange: (tab: NavTab) => void;
   online?: boolean;
   pendingCount?: number;
+  isAdmin?: boolean;
+  onLockAdmin?: () => void;
   children: ReactNode;
 }
 
@@ -25,14 +27,29 @@ export function AppShell({
   onTabChange,
   online = true,
   pendingCount = 0,
+  isAdmin = false,
+  onLockAdmin,
   children,
 }: AppShellProps) {
   return (
     <div className="min-h-screen bg-bg text-ink">
       <header className="fixed top-0 inset-x-0 z-40 h-topbar bg-bg border-b border-line">
-        <div className="max-w-lg mx-auto h-full px-4 flex items-center justify-between">
+        <div className="max-w-lg mx-auto h-full px-4 flex items-center justify-between gap-2">
           <Wordmark />
-          <SyncPill online={online} pendingCount={pendingCount} />
+          <div className="flex items-center gap-2 shrink-0">
+            <SyncPill online={online} pendingCount={pendingCount} />
+            {isAdmin && onLockAdmin && (
+              <button
+                type="button"
+                onClick={onLockAdmin}
+                aria-label="Lock Admin and return to spectator mode"
+                className="min-h-[32px] px-2.5 rounded-pill border border-line bg-surface text-ink text-[11px] font-bold uppercase tracking-[0.04em] inline-flex items-center gap-1 active:bg-line/60"
+              >
+                <Lock className="w-3 h-3" />
+                Lock
+              </button>
+            )}
+          </div>
         </div>
       </header>
 

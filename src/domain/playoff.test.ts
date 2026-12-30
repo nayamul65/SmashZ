@@ -3,9 +3,11 @@ import {
   cancelPlayoffMatch,
   computePlayoffSeeds,
   createPlayoffBracket,
+  getPlayoffGameScore,
   getPlayoffPlacements,
   getPlayoffSetWinner,
   isValidPlayoffSetScore,
+  normalizePlayoffBracket,
   recordPlayoffWalkover,
   scorePlayoffPoint,
   updatePlayoffSets,
@@ -13,17 +15,16 @@ import {
 import { generateRound1Matches, normalizeTeams } from './scheduling';
 import type { Match } from './types';
 
-describe('Page Playoff bracket (4-team)', () => {
-  it('validates rally scoring to 21, win by 2, hard cap at 30', () => {
-    expect(getPlayoffSetWinner(21, 19)).toBe('A');
-    expect(getPlayoffSetWinner(20, 20)).toBeNull();
-    expect(getPlayoffSetWinner(21, 20)).toBeNull();
-    expect(getPlayoffSetWinner(22, 20)).toBe('A');
-    expect(getPlayoffSetWinner(29, 30)).toBe('B');
-    expect(getPlayoffSetWinner(30, 30)).toBeNull();
-    expect(isValidPlayoffSetScore(30, 29)).toBe(true);
-    expect(isValidPlayoffSetScore(30, 30)).toBe(false);
-    expect(isValidPlayoffSetScore(25, 20)).toBe(false);
+describe('Page Playoff bracket (4-team single game to 15)', () => {
+  it('validates single-game scoring to 15 (no deuce, no tie at 15)', () => {
+    expect(getPlayoffSetWinner(15, 10)).toBe('A');
+    expect(getPlayoffSetWinner(10, 15)).toBe('B');
+    expect(getPlayoffSetWinner(15, 8)).toBe('A');
+    expect(getPlayoffSetWinner(14, 14)).toBeNull();
+    expect(getPlayoffSetWinner(15, 15)).toBeNull();
+    expect(isValidPlayoffSetScore(15, 14)).toBe(true);
+    expect(isValidPlayoffSetScore(15, 15)).toBe(false);
+    expect(isValidPlayoffSetScore(21, 19)).toBe(false);
   });
 
   it('auto-seeds top 4 by wins/points, head-to-head, game diff, point diff', () => {
@@ -57,50 +58,91 @@ describe('Page Playoff bracket (4-team)', () => {
     expect(b.matches.F.dependencyLabel).toBe('Waiting for Q1 & Q2');
 
     // Finish only Q1 -> Q2 and F must remain locked
-    b = updatePlayoffSets(b, 'Q1', [
-      { a: 21, b: 18 },
-      { a: 21, b: 15 },
-    ]);
-    expect(b.matches.Q1.winnerId).toBe('t1');
-    expect(b.matches.Q1.loserId).toBe('t2');
+    b = updatePlayoffSets(b, 'Q1', [{ a: 10, b: 15 }]);
+    expect(b.matches.Q1.status).toBe('completed');
+    expect(b.matches.Q1.winnerId).toBe('t2');
+    expect(b.matches.Q1.loserId).toBe('t1');
     expect(b.matches.Q2.status).toBe('locked');
     expect(b.matches.F.status).toBe('locked');
 
-    // Finish E -> Q2 unlocks with Loser(Q1)=t2 vs Winner(E)=t3
-    b = updatePlayoffSets(b, 'E', [
-      { a: 21, b: 17 },
-      { a: 18, b: 21 },
-      { a: 21, b: 19 },
-    ]);
+    // Finish E -> Q2 unlocks with Loser(Q1)=t1 vs Winner(E)=t3
+    b = updatePlayoffSets(b, 'E', [{ a: 15, b: 12 }]);
     expect(b.matches.E.winnerId).toBe('t3');
     expect(b.matches.E.loserId).toBe('t4');
     expect(b.matches.Q2.status).toBe('scheduled');
-    expect(b.matches.Q2.teamAId).toBe('t2');
+    expect(b.matches.Q2.teamAId).toBe('t1');
     expect(b.matches.Q2.teamBId).toBe('t3');
     expect(b.matches.F.status).toBe('locked');
 
-    // Finish Q2 -> Final unlocks with Winner(Q1)=t1 vs Winner(Q2)=t2
-    b = updatePlayoffSets(b, 'Q2', [
-      { a: 21, b: 14 },
-      { a: 21, b: 16 },
-    ]);
+    // Finish Q2 -> Final unlocks with Winner(Q1)=t2 vs Winner(Q2)=t1
+    b = updatePlayoffSets(b, 'Q2', [{ a: 15, b: 8 }]);
     expect(b.matches.F.status).toBe('scheduled');
-    expect(b.matches.F.teamAId).toBe('t1');
-    expect(b.matches.F.teamBId).toBe('t2');
+    expect(b.matches.F.teamAId).toBe('t2');
+    expect(b.matches.F.teamBId).toBe('t1');
 
     // Finish Final -> placements assigned
-    b = updatePlayoffSets(b, 'F', [
-      { a: 19, b: 21 },
-      { a: 21, b: 19 },
-      { a: 30, b: 29 },
-    ]);
+    b = updatePlayoffSets(b, 'F', [{ a: 15, b: 11 }]);
     const placements = getPlayoffPlacements(b);
     expect(placements).toEqual({
-      championId: 't1',
-      runnerUpId: 't2',
+      championId: 't2',
+      runnerUpId: 't1',
       thirdPlaceId: 't3',
       fourthPlaceId: 't4',
     });
+  });
+
+  it('normalizes legacy Best-of-3 / false-walkover scores into clean Final scores', () => {
+    const raw = createPlayoffBracket(['t3', 't4', 't2', 't5'], 'auto');
+    raw.matches.Q1 = {
+      ...raw.matches.Q1,
+      sets: [{ a: 10, b: 15 }],
+      status: 'walkover',
+      reason: 'Walkover / Withdrawal',
+      winnerId: 't4',
+      loserId: 't3',
+    };
+    raw.matches.E = {
+      ...raw.matches.E,
+      sets: [{ a: 10, b: 15 }],
+      status: 'walkover',
+      reason: 'Walkover / Withdrawal',
+      winnerId: 't5',
+      loserId: 't2',
+    };
+    raw.matches.Q2 = {
+      ...raw.matches.Q2,
+      teamAId: 't3',
+      teamBId: 't5',
+      seedA: 1,
+      seedB: 4,
+      sets: [
+        { a: 15, b: 8 },
+        { a: 15, b: 8 },
+        { a: 15, b: 8 },
+      ],
+      status: 'walkover',
+      reason: 'Walkover / Withdrawal',
+      winnerId: 't3',
+      loserId: 't5',
+    };
+
+    const normalized = normalizePlayoffBracket(raw);
+    expect(normalized.matches.Q1.status).toBe('completed');
+    expect(normalized.matches.Q1.reason).toBeNull();
+    expect(getPlayoffGameScore(normalized.matches.Q1)).toEqual({ a: 10, b: 15 });
+
+    expect(normalized.matches.E.status).toBe('completed');
+    expect(normalized.matches.E.reason).toBeNull();
+    expect(getPlayoffGameScore(normalized.matches.E)).toEqual({ a: 10, b: 15 });
+
+    expect(normalized.matches.Q2.status).toBe('completed');
+    expect(normalized.matches.Q2.sets).toHaveLength(1);
+    expect(normalized.matches.Q2.reason).toBeNull();
+    expect(getPlayoffGameScore(normalized.matches.Q2)).toEqual({ a: 15, b: 8 });
+
+    expect(normalized.matches.F.status).toBe('scheduled');
+    expect(normalized.matches.F.teamAId).toBe('t4');
+    expect(normalized.matches.F.teamBId).toBe('t3');
   });
 
   it('supports walkover advancement and canceled-match higher seed advancement', () => {
@@ -126,13 +168,13 @@ describe('Page Playoff bracket (4-team)', () => {
     expect(b.matches.F.status).toBe('scheduled');
   });
 
-  it('scores point-by-point best-of-3 to 21 and completes match automatically', () => {
+  it('scores point-by-point single game to 15 and completes match automatically', () => {
     let b = createPlayoffBracket(['t1', 't2', 't3', 't4'], 'auto');
-    for (let i = 0; i < 21; i++) b = scorePlayoffPoint(b, 'Q1', 'A');
+    for (let i = 0; i < 14; i++) b = scorePlayoffPoint(b, 'Q1', 'A');
     expect(b.matches.Q1.status).toBe('live');
-    expect(b.matches.Q1.sets).toHaveLength(2);
+    expect(getPlayoffGameScore(b.matches.Q1)).toEqual({ a: 14, b: 0 });
 
-    for (let i = 0; i < 21; i++) b = scorePlayoffPoint(b, 'Q1', 'A');
+    b = scorePlayoffPoint(b, 'Q1', 'A');
     expect(b.matches.Q1.status).toBe('completed');
     expect(b.matches.Q1.winnerId).toBe('t1');
   });

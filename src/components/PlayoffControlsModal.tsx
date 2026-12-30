@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
-import { getSetsWon, hasAnyPlayoffScores } from '../domain/playoff';
+import { getPlayoffGameScore, hasAnyPlayoffScores, PLAYOFF_TARGET_POINTS } from '../domain/playoff';
 import type {
   PlayoffBracket,
   PlayoffMatchKey,
@@ -164,25 +164,36 @@ export function PlayoffMatchModal({
   const match = bracket.matches[matchKey];
   const nameA = match.teamAId ? teamNameById(teams, match.teamAId) : 'TBD';
   const nameB = match.teamBId ? teamNameById(teams, match.teamBId) : 'TBD';
-  const setsWon = getSetsWon(match.sets);
+  const score = getPlayoffGameScore(match);
 
-  const [draftSets, setDraftSets] = useState<[string, string][]>(() => [
-    [String(match.sets[0]?.a ?? 0), String(match.sets[0]?.b ?? 0)],
-    [String(match.sets[1]?.a ?? 0), String(match.sets[1]?.b ?? 0)],
-    [String(match.sets[2]?.a ?? 0), String(match.sets[2]?.b ?? 0)],
-  ]);
+  const [scoreAInput, setScoreAInput] = useState(String(score.a));
+  const [scoreBInput, setScoreBInput] = useState(String(score.b));
   const [error, setError] = useState<string | null>(null);
 
   const handleSaveDirect = () => {
     try {
       setError(null);
-      const parsed: PlayoffSetScore[] = draftSets
-        .map(([a, b]) => ({ a: Number(a || 0), b: Number(b || 0) }))
-        .filter((s, idx) => idx === 0 || s.a > 0 || s.b > 0);
-      onSaveSets(matchKey, parsed);
+      const a = Number(scoreAInput || 0);
+      const b = Number(scoreBInput || 0);
+      if (
+        !Number.isInteger(a) ||
+        !Number.isInteger(b) ||
+        a < 0 ||
+        b < 0 ||
+        a > PLAYOFF_TARGET_POINTS ||
+        b > PLAYOFF_TARGET_POINTS
+      ) {
+        setError(`Scores must be whole numbers between 0 and ${PLAYOFF_TARGET_POINTS}.`);
+        return;
+      }
+      if (a === PLAYOFF_TARGET_POINTS && b === PLAYOFF_TARGET_POINTS) {
+        setError(`Both teams cannot have ${PLAYOFF_TARGET_POINTS}.`);
+        return;
+      }
+      onSaveSets(matchKey, [{ a, b }]);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid set scores.');
+      setError(err instanceof Error ? err.message : 'Invalid match score.');
     }
   };
 
@@ -197,7 +208,7 @@ export function PlayoffMatchModal({
         <div className="flex items-center justify-between">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-              Best of 3 to 21 (Cap 30)
+              Single Game to 15
             </p>
             <h2 className="font-display font-extrabold text-[26px] uppercase text-ink">
               {match.label}
@@ -220,29 +231,19 @@ export function PlayoffMatchModal({
               <div className="text-[12px] font-semibold truncate text-bg/80">
                 #{match.seedA} {nameA}
               </div>
-              <div className="font-display font-extrabold text-[40px] leading-none tabular-nums mt-1">
-                {setsWon.a}
+              <div className="font-display font-extrabold text-[48px] leading-none tabular-nums mt-1">
+                {score.a}
               </div>
             </div>
             <div>
               <div className="text-[12px] font-semibold truncate text-bg/80">
                 #{match.seedB} {nameB}
               </div>
-              <div className="font-display font-extrabold text-[40px] leading-none tabular-nums mt-1">
-                {setsWon.b}
+              <div className="font-display font-extrabold text-[48px] leading-none tabular-nums mt-1">
+                {score.b}
               </div>
             </div>
           </div>
-
-          {match.sets.length > 0 && (
-            <div className="flex items-center justify-center gap-2 flex-wrap text-[12px] font-semibold tabular-nums text-bg/80">
-              {match.sets.map((s, idx) => (
-                <span key={idx} className="px-2 py-0.5 rounded bg-bg/15">
-                  S{idx + 1}: {s.a}–{s.b}
-                </span>
-              ))}
-            </div>
-          )}
 
           {match.status !== 'completed' &&
             match.status !== 'walkover' &&
@@ -250,14 +251,20 @@ export function PlayoffMatchModal({
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => onPoint(matchKey, 'A')}
+                  onClick={() => {
+                    onPoint(matchKey, 'A');
+                    setScoreAInput(String(Math.min(PLAYOFF_TARGET_POINTS, score.a + 1)));
+                  }}
                   className="h-[56px] rounded-btn bg-emerald-brand text-bg font-display font-bold text-[18px] uppercase truncate px-2 active:opacity-90"
                 >
                   +1 {nameA}
                 </button>
                 <button
                   type="button"
-                  onClick={() => onPoint(matchKey, 'B')}
+                  onClick={() => {
+                    onPoint(matchKey, 'B');
+                    setScoreBInput(String(Math.min(PLAYOFF_TARGET_POINTS, score.b + 1)));
+                  }}
                   className="h-[56px] rounded-btn bg-emerald-brand text-bg font-display font-bold text-[18px] uppercase truncate px-2 active:opacity-90"
                 >
                   +1 {nameB}
@@ -266,57 +273,54 @@ export function PlayoffMatchModal({
             )}
         </div>
 
-        {/* Direct set score editor */}
-        <div className="space-y-2 border-t border-line pt-3">
+        {/* Direct final score editor */}
+        <div className="space-y-2.5 border-t border-line pt-3">
           <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-            Direct Set Scores
+            Direct Match Score (First to 15)
           </p>
-          {([0, 1, 2] as const).map((idx) => (
-            <div key={idx} className="grid grid-cols-[52px_1fr_1fr] gap-2 items-center">
-              <span className="text-[12px] font-semibold text-muted uppercase">
-                Set {idx + 1}
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="space-y-1">
+              <span className="text-[12px] font-semibold text-ink truncate block">
+                #{match.seedA} {nameA}
               </span>
               <input
                 type="number"
                 min={0}
-                max={30}
-                value={draftSets[idx][0]}
+                max={15}
+                value={scoreAInput}
                 onChange={(e) => {
-                  const v = e.target.value;
-                  setDraftSets((prev) => {
-                    const next = prev.map((p) => [...p]) as [string, string][];
-                    next[idx][0] = v;
-                    return next;
-                  });
+                  setError(null);
+                  setScoreAInput(e.target.value);
                 }}
-                aria-label={`Set ${idx + 1} ${nameA}`}
-                className="h-[44px] rounded-btn border border-line bg-surface px-3 font-display font-bold text-[20px] text-ink tabular-nums"
+                aria-label={`Score ${nameA}`}
+                className="w-full h-[52px] rounded-btn border border-line bg-surface px-3 font-display font-bold text-[22px] text-ink tabular-nums"
               />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[12px] font-semibold text-ink truncate block">
+                #{match.seedB} {nameB}
+              </span>
               <input
                 type="number"
                 min={0}
-                max={30}
-                value={draftSets[idx][1]}
+                max={15}
+                value={scoreBInput}
                 onChange={(e) => {
-                  const v = e.target.value;
-                  setDraftSets((prev) => {
-                    const next = prev.map((p) => [...p]) as [string, string][];
-                    next[idx][1] = v;
-                    return next;
-                  });
+                  setError(null);
+                  setScoreBInput(e.target.value);
                 }}
-                aria-label={`Set ${idx + 1} ${nameB}`}
-                className="h-[44px] rounded-btn border border-line bg-surface px-3 font-display font-bold text-[20px] text-ink tabular-nums"
+                aria-label={`Score ${nameB}`}
+                className="w-full h-[52px] rounded-btn border border-line bg-surface px-3 font-display font-bold text-[22px] text-ink tabular-nums"
               />
-            </div>
-          ))}
+            </label>
+          </div>
           {error && <p className="text-[13px] font-semibold text-red-brand">{error}</p>}
           <button
             type="button"
             onClick={handleSaveDirect}
             className="w-full h-[52px] rounded-btn bg-ink text-bg font-semibold text-[15px]"
           >
-            Save Set Scores
+            Save Final Score
           </button>
         </div>
 

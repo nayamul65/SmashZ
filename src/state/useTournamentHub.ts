@@ -3,6 +3,7 @@ import {
   cancelPlayoffMatch,
   computePlayoffSeeds,
   createPlayoffBracket,
+  normalizePlayoffBracket,
   recordPlayoffWalkover,
   scorePlayoffPoint,
   startPlayoffMatch,
@@ -113,7 +114,20 @@ function loadHub(): TournamentHubState {
     if (rawHub) {
       const parsed = JSON.parse(rawHub) as TournamentHubState;
       if (parsed && Array.isArray(parsed.tournaments) && parsed.tournaments.length > 0) {
-        return parsed;
+        return {
+          ...parsed,
+          tournaments: parsed.tournaments.map((t) =>
+            t.data.playoffBracket
+              ? {
+                  ...t,
+                  data: {
+                    ...t.data,
+                    playoffBracket: normalizePlayoffBracket(t.data.playoffBracket),
+                  },
+                }
+              : t,
+          ),
+        };
       }
     }
 
@@ -216,10 +230,19 @@ export function useTournamentHub(options: UseTournamentHubOptions = {}) {
         return prev;
       }
 
-      const incoming = deserializeTournamentFromCloud(
+      const rawIncoming = deserializeTournamentFromCloud(
         row,
         existing?.data ?? createEmptyState(),
       );
+      const incoming = rawIncoming.data.playoffBracket
+        ? {
+            ...rawIncoming,
+            data: {
+              ...rawIncoming.data,
+              playoffBracket: normalizePlayoffBracket(rawIncoming.data.playoffBracket),
+            },
+          }
+        : rawIncoming;
 
       // Never replace real local data with an empty/placeholder cloud row
       if (existing && !localIsPlaceholder && isDefaultPlaceholderState(incoming.data)) {

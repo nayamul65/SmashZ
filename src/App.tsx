@@ -266,6 +266,8 @@ function TournamentApp() {
       onTabChange={setActiveTab}
       online={online}
       pendingCount={pendingCount}
+      isAdmin={adminUnlocked}
+      onLockAdmin={handleLockAdmin}
     >
       {TournamentHeader}
 

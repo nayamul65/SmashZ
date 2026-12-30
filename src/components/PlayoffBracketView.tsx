@@ -1,5 +1,9 @@
 import { Lock, Trophy } from 'lucide-react';
-import { getPlayoffPlacements, getSetsWon } from '../domain/playoff';
+import {
+  getPlayoffGameScore,
+  getPlayoffPlacements,
+  normalizePlayoffBracket,
+} from '../domain/playoff';
 import type {
   PlayoffBracket,
   PlayoffMatch,
@@ -39,10 +43,11 @@ function MatchCard({
   onManageMatch?: (key: PlayoffMatchKey) => void;
 }) {
   const locked = match.status === 'locked';
-  const setsWon = getSetsWon(match.sets);
+  const score = getPlayoffGameScore(match);
   const nameA = match.teamAId ? teamNameById(teams, match.teamAId) : 'TBD';
   const nameB = match.teamBId ? teamNameById(teams, match.teamBId) : 'TBD';
   const isFinal = match.key === 'F';
+  const showScores = !locked && (match.sets.length > 0 || match.status === 'live');
 
   return (
     <div
@@ -95,7 +100,9 @@ function MatchCard({
                 : 'bg-amber-soft text-amber-brand'
             }`}
           >
-            {match.status === 'walkover'
+            {match.status === 'completed'
+              ? 'Final'
+              : match.status === 'walkover'
               ? 'Walkover'
               : match.status === 'canceled'
               ? 'Canceled'
@@ -118,14 +125,14 @@ function MatchCard({
             id: match.teamAId,
             seed: match.seedA,
             name: nameA,
-            sets: setsWon.a,
+            points: score.a,
             isWinner: Boolean(match.winnerId && match.winnerId === match.teamAId),
           },
           {
             id: match.teamBId,
             seed: match.seedB,
             name: nameB,
-            sets: setsWon.b,
+            points: score.b,
             isWinner: Boolean(match.winnerId && match.winnerId === match.teamBId),
           },
         ].map((side, i) => (
@@ -143,9 +150,7 @@ function MatchCard({
           >
             <div className="flex items-center gap-2 min-w-0">
               {side.seed !== null && (
-                <span
-                  className={`font-display font-extrabold text-[13px] px-1.5 py-0.5 rounded bg-bg border border-line text-ink tabular-nums`}
-                >
+                <span className="font-display font-extrabold text-[13px] px-1.5 py-0.5 rounded bg-bg border border-line text-ink tabular-nums">
                   #{side.seed}
                 </span>
               )}
@@ -172,41 +177,21 @@ function MatchCard({
               )}
             </div>
 
-            {!locked && (match.sets.length > 0 || match.status === 'live') && (
+            {showScores && (
               <span
-                className={`font-display font-extrabold text-[20px] leading-none tabular-nums ${
-                  isFinal ? 'text-bg' : 'text-ink'
+                className={`font-display font-extrabold text-[22px] leading-none tabular-nums ${
+                  isFinal ? 'text-bg' : side.isWinner ? 'text-emerald-brand' : 'text-ink'
                 }`}
               >
-                {side.sets}
+                {side.points}
               </span>
             )}
           </div>
         ))}
       </div>
 
-      {match.sets.length > 0 && (
-        <div
-          className={`flex items-center gap-1.5 flex-wrap text-[11px] font-semibold tabular-nums ${
-            isFinal ? 'text-bg/75' : 'text-muted'
-          }`}
-        >
-          <span>Sets:</span>
-          {match.sets.map((s, idx) => (
-            <span
-              key={idx}
-              className={`px-1.5 py-0.5 rounded ${
-                isFinal ? 'bg-bg/15 text-bg' : 'bg-surface border border-line text-ink'
-              }`}
-            >
-              {s.a}–{s.b}
-            </span>
-          ))}
-        </div>
-      )}
-
       {match.reason && (
-        <p className={`text-[12px] font-medium ${isFinal ? 'text-amber-brand' : 'text-amber-brand'}`}>
+        <p className="text-[12px] font-medium text-amber-brand">
           {match.reason}
         </p>
       )}
@@ -222,9 +207,7 @@ function MatchCard({
           type="button"
           onClick={() => onManageMatch(match.key)}
           className={`w-full min-h-[44px] rounded-btn text-[13px] font-bold uppercase tracking-[0.04em] active:opacity-90 ${
-            isFinal
-              ? 'bg-emerald-brand text-bg'
-              : 'bg-ink text-bg'
+            isFinal ? 'bg-emerald-brand text-bg' : 'bg-ink text-bg'
           }`}
         >
           {match.status === 'scheduled'
@@ -239,20 +222,21 @@ function MatchCard({
 }
 
 export function PlayoffBracketView({
-  bracket,
+  bracket: rawBracket,
   teams,
   sponsor,
   isAdmin = false,
   onSelectTeam,
   onManageMatch,
 }: PlayoffBracketViewProps) {
+  const bracket = normalizePlayoffBracket(rawBracket);
   const placements = getPlayoffPlacements(bracket);
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-          Map to Final • Best of 3 to 21 (Cap 30)
+          Map to Final • Single Game to 15
         </p>
         <span className="rounded-pill px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] bg-surface border border-line text-muted">
           {bracket.mode === 'manual' ? 'Manual Seeds' : 'Auto Seeds'}
