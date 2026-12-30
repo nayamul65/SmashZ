@@ -1,6 +1,14 @@
+import { getPlayoffGameScore, normalizePlayoffBracket } from '../domain/playoff';
 import { isOneServeRuleActive } from '../domain/scoring';
 import { getTeamStatus, stageLabel } from '../domain/scheduling';
-import type { Match, StandingsRow, Team, TournamentState } from '../domain/types';
+import type {
+  Match,
+  PlayoffMatchKey,
+  StandingsRow,
+  Team,
+  TeamStatus,
+  TournamentState,
+} from '../domain/types';
 import type { MockMatch, MockTeam } from '../styleguide/mockData';
 
 export function teamNameById(teams: Team[], id: string): string {
@@ -73,18 +81,35 @@ export function toDrawerTeam(teamId: string, state: TournamentState): MockTeam |
   const team = state.teams.find((t) => t.id === teamId);
   if (!team) return null;
 
-  const completed = state.matches.filter(
+  const r1Completed = state.matches.filter(
     (m) =>
       m.status === 'completed' &&
       m.stage !== 'tiebreaker' &&
       (m.teamAId === teamId || m.teamBId === teamId),
   );
 
+  const normalizedBracket = state.playoffBracket
+    ? normalizePlayoffBracket(state.playoffBracket)
+    : null;
+  const playoffKeys: PlayoffMatchKey[] = ['Q1', 'E', 'Q2', 'F'];
+  const playoffCompleted = normalizedBracket
+    ? playoffKeys
+        .map((k) => normalizedBracket.matches[k])
+        .filter(
+          (pm) =>
+            (pm.status === 'completed' ||
+              pm.status === 'walkover' ||
+              pm.status === 'canceled') &&
+            (pm.teamAId === teamId || pm.teamBId === teamId),
+        )
+    : [];
+
   let wins = 0;
   let losses = 0;
   let pf = 0;
   let pa = 0;
-  for (const m of completed) {
+
+  for (const m of r1Completed) {
     const isA = m.teamAId === teamId;
     pf += isA ? m.scoreA : m.scoreB;
     pa += isA ? m.scoreB : m.scoreA;
@@ -92,7 +117,16 @@ export function toDrawerTeam(teamId: string, state: TournamentState): MockTeam |
     else losses += 1;
   }
 
-  const history = state.matches
+  for (const pm of playoffCompleted) {
+    const isA = pm.teamAId === teamId;
+    const score = getPlayoffGameScore(pm);
+    pf += isA ? score.a : score.b;
+    pa += isA ? score.b : score.a;
+    if (pm.winnerId === teamId) wins += 1;
+    else losses += 1;
+  }
+
+  const r1History = state.matches
     .filter(
       (m) =>
         m.status === 'completed' &&
@@ -113,18 +147,57 @@ export function toDrawerTeam(teamId: string, state: TournamentState): MockTeam |
       };
     });
 
+  const playoffHistory = playoffCompleted.map((pm) => {
+    const isA = pm.teamAId === teamId;
+    const opponentId = (isA ? pm.teamBId : pm.teamAId) ?? '';
+    const score = getPlayoffGameScore(pm);
+    return {
+      id: `playoff-${pm.key}`,
+      opponentId,
+      opponentName: opponentId ? teamNameById(state.teams, opponentId) : 'TBD',
+      scoreFor: isA ? score.a : score.b,
+      scoreAgainst: isA ? score.b : score.a,
+      result: (pm.winnerId === teamId ? 'W' : 'L') as 'W' | 'L',
+      stage: pm.label,
+      earlyReason: pm.reason ?? undefined,
+    };
+  });
+
+  // Determine accurate badge across all stages
+  let status: TeamStatus = getTeamStatus(team, state);
+  if (normalizedBracket) {
+    const f = normalizedBracket.matches.F;
+    if (
+      (f.status === 'completed' || f.status === 'walkover' || f.status === 'canceled') &&
+      f.winnerId === teamId
+    ) {
+      status = 'Champion';
+    } else if (f.teamAId === teamId || f.teamBId === teamId) {
+      status = 'Finalist';
+    } else if (normalizedBracket.seeds.includes(teamId)) {
+      const e = normalizedBracket.matches.E;
+      const q2 = normalizedBracket.matches.Q2;
+      const eliminated =
+        (e.loserId === teamId &&
+          (e.status === 'completed' || e.status === 'walkover' || e.status === 'canceled')) ||
+        (q2.loserId === teamId &&
+          (q2.status === 'completed' || q2.status === 'walkover' || q2.status === 'canceled'));
+      status = eliminated ? 'Eliminated' : 'Round 2';
+    }
+  }
+
   return {
     id: team.id,
     name: team.name,
     players: team.players,
-    status: getTeamStatus(team, state),
-    played: completed.length,
+    status,
+    played: r1Completed.length + playoffCompleted.length,
     wins,
     losses,
     pf,
     pa,
     pd: pf - pa,
     pts: wins * state.config.pointsPerWin,
-    history,
+    history: [...r1History, ...playoffHistory],
   };
 }

@@ -232,9 +232,54 @@ function TournamentApp() {
     state.config.pointsPerWin,
   );
 
-  const filteredMatches = state.matches.filter((m) => {
-    if (scheduleFilter === 'remaining') return m.status !== 'completed';
-    if (scheduleFilter === 'done') return m.status === 'completed';
+  // Build combined Schedule list covering ALL tournament matches (Round 1 + Playoffs)
+  const playoffScheduleItems = state.playoffBracket
+    ? (['Q1', 'E', 'Q2', 'F'] as PlayoffMatchKey[]).map((key, idx) => {
+        const pm = state.playoffBracket!.matches[key];
+        const m = playoffMatchToMatch(pm, state.matches.length + idx - 3);
+        const viewMatch = {
+          ...toViewMatch(m, state.teams),
+          stageLabel: pm.label,
+          teamAName: pm.teamAId ? teamNameById(state.teams, pm.teamAId) : 'TBD',
+          teamBName: pm.teamBId ? teamNameById(state.teams, pm.teamBId) : 'TBD',
+        };
+        const isLocked = pm.status === 'locked' || !pm.teamAId || !pm.teamBId;
+        const badge = key === 'F' ? 'FINAL' : key;
+        const actionLabel = isLocked
+          ? undefined
+          : pm.status === 'scheduled'
+          ? 'Start Now'
+          : pm.status === 'live'
+          ? 'Live'
+          : 'Re-open / Edit';
+        return {
+          id: m.id,
+          status: m.status,
+          playoffKey: key,
+          isLocked,
+          badge,
+          actionLabel,
+          viewMatch,
+        };
+      })
+    : [];
+
+  const allScheduleItems = [
+    ...state.matches.map((match) => ({
+      id: match.id,
+      status: match.status,
+      playoffKey: null as PlayoffMatchKey | null,
+      isLocked: false,
+      badge: undefined as string | undefined,
+      actionLabel: undefined as string | undefined,
+      viewMatch: toViewMatch(match, state.teams),
+    })),
+    ...playoffScheduleItems,
+  ];
+
+  const filteredScheduleItems = allScheduleItems.filter((item) => {
+    if (scheduleFilter === 'remaining') return item.status !== 'completed';
+    if (scheduleFilter === 'done') return item.status === 'completed';
     return true;
   });
 
@@ -398,14 +443,14 @@ function TournamentApp() {
           >
             {(
               [
-                { id: 'all', label: `All (${state.matches.length})` },
+                { id: 'all', label: `All (${allScheduleItems.length})` },
                 {
                   id: 'remaining',
-                  label: `Remaining (${state.matches.filter((m) => m.status !== 'completed').length})`,
+                  label: `Remaining (${allScheduleItems.filter((m) => m.status !== 'completed').length})`,
                 },
                 {
                   id: 'done',
-                  label: `Done (${state.matches.filter((m) => m.status === 'completed').length})`,
+                  label: `Done (${allScheduleItems.filter((m) => m.status === 'completed').length})`,
                 },
               ] as const
             ).map((tab) => (
@@ -426,23 +471,29 @@ function TournamentApp() {
             ))}
           </div>
 
-          {filteredMatches.length === 0 ? (
+          {filteredScheduleItems.length === 0 ? (
             <EmptyState
               title="No matches in this view"
               description="Try switching filter pills above."
             />
           ) : (
             <div className="border-t border-line">
-              {filteredMatches.map((match) => (
+              {filteredScheduleItems.map((item) => (
                 <ScheduleRow
-                  key={match.id}
-                  match={toViewMatch(match, state.teams)}
+                  key={item.id}
+                  match={item.viewMatch}
+                  stageBadge={item.badge}
+                  actionLabel={item.playoffKey ? item.actionLabel : undefined}
                   onSelectTeam={setSelectedTeamId}
                   onStartNow={
-                    adminUnlocked
+                    adminUnlocked && !item.isLocked
                       ? (id) => {
-                          const target = state.matches.find((m) => m.id === id) ?? null;
-                          setScheduleStartMatch(target);
+                          if (item.playoffKey) {
+                            setActivePlayoffKey(item.playoffKey);
+                          } else {
+                            const target = state.matches.find((m) => m.id === id) ?? null;
+                            setScheduleStartMatch(target);
+                          }
                         }
                       : undefined
                   }

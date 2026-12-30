@@ -57,23 +57,33 @@ export function TeamDrawer({ team, onClose, onSelectOpponent }: TeamDrawerProps)
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-6 border border-line rounded-card bg-surface divide-x divide-line">
-          {stats.map((s) => (
-            <div key={s.label} className="py-2.5 text-center">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-                {s.label}
+        <div className="mt-4">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted mb-1.5">
+            Overall Stats • All Stages
+          </p>
+          <div className="grid grid-cols-6 border border-line rounded-card bg-surface divide-x divide-line">
+            {stats.map((s) => (
+              <div key={s.label} className="py-2.5 text-center">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                  {s.label}
+                </div>
+                <div className="font-display font-bold text-[20px] leading-tight text-ink tabular-nums mt-0.5">
+                  {s.value}
+                </div>
               </div>
-              <div className="font-display font-bold text-[20px] leading-tight text-ink tabular-nums mt-0.5">
-                {s.value}
-              </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
 
         <div className="mt-5">
-          <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted mb-2">
-            Match History
-          </h3>
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+              Match History
+            </h3>
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] px-2 py-0.5 rounded-pill bg-surface border border-line text-muted">
+              All Stages
+            </span>
+          </div>
           <div className="divide-y divide-line border-t border-b border-line">
             {team.history.map((item) => (
               <div key={item.id} className="py-3 flex items-center justify-between gap-3">
