@@ -34,7 +34,7 @@ Copy `.env.example` to `.env` and fill in your values (never commit `.env`):
 | --- | --- | --- |
 | `VITE_SUPABASE_URL` | Your Supabase project URL | `https://your-project.supabase.co` |
 | `VITE_SUPABASE_ANON_KEY` | Your Supabase anon/public key | `eyJ...` |
-| `VITE_COMMITTEE_PIN` | Default 4-digit Admin PIN (can be changed in-app) | `2580` |
+| `VITE_COMMITTEE_PIN` | Default 4-digit Admin PIN (can be changed in-app) | `1234` |
 
 ## Commands
 
